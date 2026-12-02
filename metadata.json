@@ -1,0 +1,6 @@
+{
+  "name": "Slide to Video AI",
+  "description": "Chuyển đổi bài thuyết trình PowerPoint (.pptx) kèm Speaker Notes thành video thuyết trình MP4 hoàn chỉnh với giọng đọc AI tự nhiên.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
