@@ -26,6 +26,50 @@ export type TransitionType = 'none' | 'fade' | 'slide' | 'dissolve';
 
 export type VideoResolution = '720p' | '1080p' | '4k';
 
+export type MotionPreset = 'none' | 'minimal' | 'smooth' | 'dynamic' | 'designer';
+
+export type ElementEntrance =
+  | 'none'
+  | 'fadeIn'
+  | 'fadeUp'
+  | 'fadeDown'
+  | 'slideLeft'
+  | 'slideRight'
+  | 'zoomIn'
+  | 'pop';
+
+export type ElementIdleMotion = 'none' | 'float' | 'pulse' | 'panSlow';
+
+export type SceneElementKind = 'title' | 'subtitle' | 'text' | 'image' | 'table' | 'shape' | 'group';
+
+export interface ElementAnimation {
+  entrance: ElementEntrance;
+  delay: number; // seconds from slide start
+  duration: number; // seconds (0.3 - 1.2)
+  idleMotion: ElementIdleMotion;
+}
+
+export interface SlideSceneElement {
+  id: string;
+  kind: SceneElementKind;
+  label: string;
+  bbox: { x: number; y: number; w: number; h: number };
+  svgMarkup: string;
+  imageFile?: string; // Transparent PNG exported natively by PowerPoint
+  animation: ElementAnimation;
+}
+
+export interface SlideScene {
+  width: number;
+  height: number;
+  defsSvg: string;
+  backgroundSvg: string;
+  backgroundImageFile?: string; // Clean background PNG exported natively by PowerPoint
+  renderSource?: 'ooxml' | 'powerpoint-layers';
+  elements: SlideSceneElement[];
+  choreographedBy?: 'auto' | 'ai' | 'manual';
+}
+
 export interface VideoSettings {
   preDelay: number; // seconds before audio starts on each slide
   postDelay: number; // seconds after audio ends on each slide
@@ -33,6 +77,7 @@ export interface VideoSettings {
   transition: TransitionType;
   transitionDuration: number; // seconds (0.3 - 1.5)
   resolution: VideoResolution;
+  motionPreset?: MotionPreset; // default: 'smooth'
 }
 
 export interface SlideItem {
@@ -41,6 +86,9 @@ export interface SlideItem {
   title: string;
   imageFile: string; // e.g., slide_001.png
   imageUpdatedAt: number;
+  sceneFile?: string; // e.g., slide_001.scene.json
+  sceneElementCount?: number;
+  motionChoreographedBy?: 'auto' | 'ai' | 'manual';
   originalNotes: string;
   notes: string;
   useCustomVoice: boolean;
@@ -53,7 +101,7 @@ export interface SlideItem {
   audioError?: string;
 }
 
-export type RenderEngine = 'libreoffice' | 'ooxml' | 'pdf';
+export type RenderEngine = 'powerpoint' | 'libreoffice' | 'ooxml' | 'pdf';
 
 export interface ProjectData {
   id: string;
@@ -207,6 +255,38 @@ export const DEFAULT_VOICE_CONFIG: VoiceConfig = {
   customStyleNote: '',
 };
 
+export const MOTION_PRESET_OPTIONS: {
+  id: MotionPreset;
+  label: string;
+  description: string;
+}[] = [
+  {
+    id: 'designer',
+    label: 'UI Designer (Figma)',
+    description: 'Con trỏ chuột lướt chọn, hiện khung xanh + nút kéo góc và thả từng thực thể vào slide',
+  },
+  {
+    id: 'smooth',
+    label: 'Mượt mà (Tự động)',
+    description: 'Tiêu đề trượt lên, ảnh zoom & nổi nhẹ, nội dung hiện dần theo nhịp đọc',
+  },
+  {
+    id: 'dynamic',
+    label: 'Năng động',
+    description: 'Chuyển động rõ nét, pop-in dứt khoát, phù hợp pitch deck & giới thiệu sản phẩm',
+  },
+  {
+    id: 'minimal',
+    label: 'Tối giản',
+    description: 'Fade nhẹ tinh tế, ít dịch chuyển, phù hợp báo cáo chuyên nghiệp',
+  },
+  {
+    id: 'none',
+    label: 'Tắt (Slide tĩnh)',
+    description: 'Giữ nguyên slide tĩnh không hoạt ảnh thực thể (xuất MP4 nhanh nhất)',
+  },
+];
+
 export const DEFAULT_VIDEO_SETTINGS: VideoSettings = {
   preDelay: 0.4,
   postDelay: 0.6,
@@ -214,6 +294,7 @@ export const DEFAULT_VIDEO_SETTINGS: VideoSettings = {
   transition: 'fade',
   transitionDuration: 0.5,
   resolution: '1080p',
+  motionPreset: 'designer',
 };
 
 export function padSlideNumber(index: number): string {

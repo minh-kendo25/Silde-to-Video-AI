@@ -10,10 +10,17 @@ import {
   DEFAULT_VIDEO_SETTINGS,
   DEFAULT_VOICE_CONFIG,
   padSlideNumber,
+  type MotionPreset,
   type ProjectData,
   type RenderEngine,
+  type SceneElementKind,
   type SlideItem,
+  type SlideScene,
+  type SlideSceneElement,
 } from '../src/types/project.ts';
+import { autoChoreographElements } from '../src/utils/slideMotion.ts';
+import { hasBundledFfmpeg } from './ffmpegBin.ts';
+import { ensurePptxFontsInstalled } from './fontService.ts';
 import {
   ensureProjectDirs,
   getProjectDir,
@@ -71,9 +78,10 @@ function escapeXml(str: string): string {
 }
 
 async function detectCommand(candidates: string[]): Promise<string | null> {
+  const lookupBin = process.platform === 'win32' ? 'where' : 'which';
   for (const cmd of candidates) {
     try {
-      await execFileAsync('which', [cmd], { timeout: 3000 });
+      await execFileAsync(lookupBin, [cmd], { timeout: 3000 });
       return cmd;
     } catch {
       // try next
@@ -82,20 +90,38 @@ async function detectCommand(candidates: string[]): Promise<string | null> {
   return null;
 }
 
+const GHOSTSCRIPT_CANDIDATES = ['gs', 'gswin64c', 'gswin32c'];
+
+function findWindowsPowerPointExe(): string | null {
+  if (process.platform !== 'win32') return null;
+  const candidates = [
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Microsoft Office', 'root', 'Office16', 'POWERPNT.EXE'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Microsoft Office', 'root', 'Office16', 'POWERPNT.EXE'),
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Microsoft Office', 'Office16', 'POWERPNT.EXE'),
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Microsoft Office', 'Office15', 'POWERPNT.EXE'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
 export async function getSystemCapabilities(): Promise<{
+  powerPoint: boolean;
   libreOffice: boolean;
   ghostscript: boolean;
   ffmpeg: boolean;
 }> {
   const [lo, gs, ff] = await Promise.all([
     detectCommand(['soffice', 'libreoffice']),
-    detectCommand(['gs']),
+    detectCommand(GHOSTSCRIPT_CANDIDATES),
     detectCommand(['ffmpeg']),
   ]);
   return {
+    powerPoint: Boolean(findWindowsPowerPointExe()),
     libreOffice: Boolean(lo),
     ghostscript: Boolean(gs),
-    ffmpeg: Boolean(ff),
+    ffmpeg: hasBundledFfmpeg() || Boolean(ff),
   };
 }
 
@@ -743,7 +769,11 @@ async function renderSlideOoxmlToPng(params: {
   theme: ThemeColors;
   slideIndex: number;
   outputPath: string;
-}): Promise<void> {
+  sceneOutputPath?: string;
+  skipPngRender?: boolean;
+  motionPreset?: MotionPreset;
+  estimatedDuration?: number;
+}): Promise<SlideScene | null> {
   const {
     zip,
     slidePath,
@@ -944,7 +974,7 @@ async function renderSlideOoxmlToPng(params: {
         defs.push(`<clipPath id="${clipId}">${clipShape}</clipPath>`);
         const { ix, iy, iw, ih } = computeImageRectWithStretch(blipFill!, x, y, w, h);
         elements.push(
-          `<g${transformAttr} clip-path="url(#${clipId})"><image href="${dataUri}" x="${ix.toFixed(1)}" y="${iy.toFixed(1)}" width="${iw.toFixed(1)}" height="${ih.toFixed(1)}" preserveAspectRatio="none" /></g>`
+          `<g${transformAttr} clip-path="url(#${clipId})"><image href="${dataUri}" x="${ix.toFixed(1)}" y="${iy.toFixed(1)}" width="${iw.toFixed(1)}" height="${ih.toFixed(1)}" preserveAspectRatio="xMidYMid meet" /></g>`
         );
       } else if (tag === 'p:sp') {
         const kids = getChildren(node);
@@ -1435,10 +1465,165 @@ async function renderSlideOoxmlToPng(params: {
     }
   }
 
-  // Render all slide elements in exact z-order
+  // Capture static background (slide bg + layout decorative background) before slide entities
+  const backgroundSvg = elements.join('\n');
+
+  const extractNodeTextPreview = (n: OrderedNode): string => {
+    const out: string[] = [];
+    const walk = (cur: OrderedNode) => {
+      const tag = getTagName(cur);
+      if (tag === 'a:t') {
+        const txt = getNodeText(cur).trim();
+        if (txt) out.push(txt);
+        return;
+      }
+      for (const ch of getChildren(cur)) walk(ch);
+    };
+    walk(n);
+    return out.join(' ').replace(/\s+/g, ' ').trim();
+  };
+
+  const extractNodeBbox = (
+    n: OrderedNode
+  ): { x: number; y: number; w: number; h: number } => {
+    const tag = getTagName(n);
+    const kids = getChildren(n);
+    let xfrm: OrderedNode | undefined;
+    if (tag === 'p:sp' || tag === 'p:pic') {
+      const spPr = findChild(kids, 'p:spPr');
+      xfrm = spPr ? findChild(getChildren(spPr), 'a:xfrm') : undefined;
+    } else if (tag === 'p:graphicFrame') {
+      xfrm = findChild(kids, 'p:xfrm');
+    } else if (tag === 'p:grpSp') {
+      const grpSpPr = findChild(kids, 'p:grpSpPr');
+      xfrm = grpSpPr ? findChild(getChildren(grpSpPr), 'a:xfrm') : undefined;
+    }
+    const off = xfrm ? findChild(getChildren(xfrm), 'a:off') : undefined;
+    const ext = xfrm ? findChild(getChildren(xfrm), 'a:ext') : undefined;
+    if (off && ext) {
+      return {
+        x: Math.round(safeNum(getAttrs(off)['@_x']) * scaleX),
+        y: Math.round(safeNum(getAttrs(off)['@_y']) * scaleY),
+        w: Math.max(10, Math.round(safeNum(getAttrs(ext)['@_cx']) * scaleX)),
+        h: Math.max(10, Math.round(safeNum(getAttrs(ext)['@_cy']) * scaleY)),
+      };
+    }
+    // Check placeholder layout box fallback for p:sp
+    if (tag === 'p:sp') {
+      const nvSpPr = findChild(kids, 'p:nvSpPr');
+      const nvPr = nvSpPr ? findChild(getChildren(nvSpPr), 'p:nvPr') : undefined;
+      const ph = nvPr ? findChild(getChildren(nvPr), 'p:ph') : undefined;
+      const phType = ph ? getAttrs(ph)['@_type'] || '' : '';
+      const phIdx = ph ? getAttrs(ph)['@_idx'] || '' : '';
+      const box =
+        (phIdx ? placeholders.get(`idx:${phIdx}`) : undefined) ||
+        (phType ? placeholders.get(`type:${phType}`) : undefined);
+      if (box) {
+        return {
+          x: Math.round(box.x * scaleX),
+          y: Math.round(box.y * scaleY),
+          w: Math.max(10, Math.round(box.w * scaleX)),
+          h: Math.max(10, Math.round(box.h * scaleY)),
+        };
+      }
+    }
+    return { x: 0, y: 0, w: canvasW, h: canvasH };
+  };
+
+  const classifyNode = (
+    n: OrderedNode,
+    textPreview: string,
+    idx: number
+  ): { kind: SceneElementKind; label: string } => {
+    const tag = getTagName(n);
+    const shortText = textPreview.length > 48 ? `${textPreview.slice(0, 48)}…` : textPreview;
+    if (tag === 'p:pic') {
+      return { kind: 'image', label: shortText || `Hình ảnh ${idx + 1}` };
+    }
+    if (tag === 'p:graphicFrame') {
+      return { kind: 'table', label: shortText || `Bảng dữ liệu ${idx + 1}` };
+    }
+    if (tag === 'p:grpSp') {
+      return { kind: 'group', label: shortText || `Nhóm đối tượng ${idx + 1}` };
+    }
+    if (tag === 'p:sp') {
+      const kids = getChildren(n);
+      const nvSpPr = findChild(kids, 'p:nvSpPr');
+      const nvPr = nvSpPr ? findChild(getChildren(nvSpPr), 'p:nvPr') : undefined;
+      const ph = nvPr ? findChild(getChildren(nvPr), 'p:ph') : undefined;
+      const phType = ph ? getAttrs(ph)['@_type'] || '' : '';
+      if (phType === 'title' || phType === 'ctrTitle') {
+        return { kind: 'title', label: shortText || 'Tiêu đề' };
+      }
+      if (phType === 'subTitle') {
+        return { kind: 'subtitle', label: shortText || 'Tiêu đề phụ' };
+      }
+      if (textPreview.length > 0) {
+        return { kind: 'text', label: shortText };
+      }
+      return { kind: 'shape', label: `Khối đồ họa ${idx + 1}` };
+    }
+    return { kind: 'shape', label: shortText || `Thực thể ${idx + 1}` };
+  };
+
+  // Render all slide elements in exact z-order, capturing each top-level entity for animation
+  const rawSceneElements: SlideSceneElement[] = [];
   const spTree = cSldNode ? findChild(getChildren(cSldNode), 'p:spTree') : undefined;
   if (spTree) {
-    await renderOrderedTree(getChildren(spTree), slidePath, slideRels);
+    const treeKids = getChildren(spTree);
+    for (let k = 0; k < treeKids.length; k++) {
+      const node = treeKids[k];
+      const tag = getTagName(node);
+      if (!tag || (tag !== 'p:sp' && tag !== 'p:pic' && tag !== 'p:graphicFrame' && tag !== 'p:grpSp')) {
+        continue;
+      }
+      const startIdx = elements.length;
+      await renderOrderedTree([node], slidePath, slideRels);
+      const nodeSvgs = elements.slice(startIdx);
+      if (nodeSvgs.length === 0) continue;
+
+      const textPreview = extractNodeTextPreview(node);
+      const bbox = extractNodeBbox(node);
+      const { kind, label } = classifyNode(node, textPreview, rawSceneElements.length);
+
+      rawSceneElements.push({
+        id: `el_${rawSceneElements.length + 1}`,
+        kind,
+        label,
+        bbox,
+        svgMarkup: nodeSvgs.join('\n'),
+        animation: {
+          entrance: 'fadeUp',
+          delay: 0,
+          duration: 0.6,
+          idleMotion: 'none',
+        },
+      });
+    }
+  }
+
+  const choreographedElements = autoChoreographElements(
+    rawSceneElements,
+    params.estimatedDuration ?? 5,
+    params.motionPreset ?? 'smooth',
+    canvasW
+  );
+
+  const scene: SlideScene = {
+    width: canvasW,
+    height: canvasH,
+    defsSvg: defs.join(''),
+    backgroundSvg,
+    elements: choreographedElements,
+    choreographedBy: 'auto',
+  };
+
+  if (params.sceneOutputPath) {
+    fs.writeFileSync(params.sceneOutputPath, JSON.stringify(scene), 'utf8');
+  }
+
+  if (params.skipPngRender) {
+    return scene;
   }
 
   const svgString = `<svg xmlns="http://www.w3.org/2000/svg" width="${canvasW}" height="${canvasH}" viewBox="0 0 ${canvasW} ${canvasH}">
@@ -1478,6 +1663,8 @@ async function renderSlideOoxmlToPng(params: {
       renderSvgToFile(fallbackSvg);
     }
   }
+
+  return scene;
 }
 
 export async function renderPdfToPngs(
@@ -1485,7 +1672,7 @@ export async function renderPdfToPngs(
   outputDir: string,
   maxPages?: number
 ): Promise<string[]> {
-  const gsCmd = await detectCommand(['gs']);
+  const gsCmd = await detectCommand(GHOSTSCRIPT_CANDIDATES);
   if (!gsCmd) {
     throw new Error('Không tìm thấy Ghostscript (gs) trên máy chủ để chuyển đổi PDF thành ảnh.');
   }
@@ -1531,13 +1718,288 @@ export async function renderPdfToPngs(
   }
 }
 
+interface PptLayerManifestSlide {
+  index: number;
+  bgFile: string;
+  elements: Array<{
+    file: string;
+    kind: SceneElementKind;
+    label: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  }>;
+}
+
+export async function tryRenderWithPowerPoint(
+  pptxPath: string,
+  slidesDir: string,
+  expectedCount: number,
+  width = 1920,
+  height = 1080,
+  motionPreset: MotionPreset = 'designer'
+): Promise<{
+  ok: boolean;
+  sceneMetaMap: Map<number, { sceneFile: string; elementCount: number }>;
+}> {
+  const sceneMetaMap = new Map<number, { sceneFile: string; elementCount: number }>();
+  if (process.platform !== 'win32' || !findWindowsPowerPointExe()) {
+    return { ok: false, sceneMetaMap };
+  }
+
+  const tmpDir = path.resolve(slidesDir, `_ppt_tmp_${Date.now()}`);
+  fs.mkdirSync(tmpDir, { recursive: true });
+  const scriptPath = path.resolve(tmpDir, 'export_slides.ps1');
+  const manifestPath = path.resolve(tmpDir, 'layers_manifest.json');
+
+  const psScript = `
+$ErrorActionPreference = 'Stop'
+$pptxPath = $args[0]
+$outDir = $args[1]
+$w = [int]$args[2]
+$h = [int]$args[3]
+$manifestPath = $args[4]
+$ppt = $null
+$pres = $null
+$manifest = @()
+try {
+  $ppt = New-Object -ComObject PowerPoint.Application
+  # Open(FileName, ReadOnly=msoTrue(-1), Untitled=msoFalse(0), WithWindow=msoFalse(0))
+  $pres = $ppt.Presentations.Open($pptxPath, -1, 0, 0)
+  $sw = [double]$pres.PageSetup.SlideWidth
+  $sh = [double]$pres.PageSetup.SlideHeight
+  if ($sw -le 0) { $sw = 960 }
+  if ($sh -le 0) { $sh = 540 }
+  $sx = $w / $sw
+  $sy = $h / $sh
+
+  $idx = 0
+  foreach ($slide in $pres.Slides) {
+    $idx++
+    $num = $idx.ToString("D3")
+    $fullFile = Join-Path $outDir ("slide_" + $num + ".png")
+    $slide.Export($fullFile, "PNG", $w, $h)
+
+    $exportedShapes = @()
+    $hiddenShapes = @()
+    $elIdx = 0
+
+    foreach ($shape in $slide.Shapes) {
+      try {
+        if ($shape.Visible -eq 0) { continue }
+        $left = [double]$shape.Left
+        $top = [double]$shape.Top
+        $sWidth = [double]$shape.Width
+        $sHeight = [double]$shape.Height
+        if ($sWidth -lt 4 -or $sHeight -lt 4) { continue }
+
+        $txt = ""
+        try {
+          if ($shape.HasTextFrame -eq -1 -and $shape.TextFrame.HasText -eq -1) {
+            $txt = ($shape.TextFrame.TextRange.Text -replace '[\\r\\n\\s]+', ' ').Trim()
+          }
+        } catch {}
+
+        # Keep full-bleed background shapes (no text) on the static background layer
+        if (($sWidth -ge $sw * 0.92) -and ($sHeight -ge $sh * 0.92) -and ($txt.Length -eq 0)) {
+          continue
+        }
+
+        $kind = "shape"
+        $phType = 0
+        try {
+          if ($shape.Type -eq 14) { $phType = [int]$shape.PlaceholderFormat.Type }
+        } catch {}
+
+        if ($phType -eq 1 -or $phType -eq 3) {
+          $kind = "title"
+        } elseif ($phType -eq 4) {
+          $kind = "subtitle"
+        } elseif ($phType -eq 13 -or $phType -eq 15 -or $phType -eq 16) {
+          # Skip slide number / footer / date placeholders
+          continue
+        } elseif ($shape.Type -eq 13 -or $shape.Type -eq 11) {
+          $kind = "image"
+        } elseif ($shape.Type -eq 19 -or $shape.HasTable -eq -1) {
+          $kind = "table"
+        } elseif ($shape.Type -eq 6) {
+          $kind = "group"
+        } elseif ($txt.Length -gt 0) {
+          $kind = "text"
+        }
+
+        $elIdx++
+        $elName = "slide_" + $num + "_el_" + $elIdx.ToString("D2") + ".png"
+        $elPath = Join-Path $outDir $elName
+        # 2 = ppShapeFormatPNG (transparent PNG rendered natively by PowerPoint)
+        $shape.Export($elPath, 2)
+
+        if (Test-Path $elPath) {
+          $shortLabel = if ($txt.Length -gt 48) { $txt.Substring(0, 48) + "..." } elseif ($txt.Length -gt 0) { $txt } else { $kind + " " + $elIdx }
+          $exportedShapes += [PSCustomObject]@{
+            file  = $elName
+            kind  = $kind
+            label = $shortLabel
+            x     = [int][Math]::Round($left * $sx)
+            y     = [int][Math]::Round($top * $sy)
+            w     = [int][Math]::Max(8, [Math]::Round($sWidth * $sx))
+            h     = [int][Math]::Max(8, [Math]::Round($sHeight * $sy))
+          }
+          $shape.Visible = 0
+          $hiddenShapes += $shape
+        }
+      } catch {
+        # Skip non-exportable shape safely
+      }
+    }
+
+    $bgName = "slide_" + $num + "_bg.png"
+    $bgPath = Join-Path $outDir $bgName
+    $slide.Export($bgPath, "PNG", $w, $h)
+
+    # Restore visibility in memory (never saved to source.pptx)
+    foreach ($hs in $hiddenShapes) {
+      try { $hs.Visible = -1 } catch {}
+    }
+
+    $manifest += [PSCustomObject]@{
+      index    = $idx
+      bgFile   = $bgName
+      elements = $exportedShapes
+    }
+  }
+
+  $manifest | ConvertTo-Json -Depth 6 | Set-Content -Path $manifestPath -Encoding UTF8
+} finally {
+  if ($pres -ne $null) {
+    try { $pres.Saved = -1 } catch {}
+    try { $pres.Close() } catch {}
+    [System.Runtime.Interopservices.Marshal]::ReleaseComObject($pres) | Out-Null
+  }
+  if ($ppt -ne $null) {
+    try {
+      if ($ppt.Presentations.Count -eq 0) { $ppt.Quit() }
+    } catch {}
+    [System.Runtime.Interopservices.Marshal]::ReleaseComObject($ppt) | Out-Null
+  }
+  [GC]::Collect()
+  [GC]::WaitForPendingFinalizers()
+}
+`;
+
+  try {
+    fs.writeFileSync(scriptPath, psScript, 'utf8');
+    await execFileAsync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        scriptPath,
+        path.resolve(pptxPath),
+        tmpDir,
+        String(width),
+        String(height),
+        manifestPath,
+      ],
+      { timeout: 240000 }
+    );
+
+    const exported = fs
+      .readdirSync(tmpDir)
+      .filter((f) => /^slide_\d+\.png$/i.test(f))
+      .sort();
+
+    if (exported.length < expectedCount) {
+      return { ok: false, sceneMetaMap };
+    }
+
+    for (let i = 0; i < expectedCount; i++) {
+      const destName = `slide_${padSlideNumber(i + 1)}.png`;
+      fs.copyFileSync(path.resolve(tmpDir, exported[i]), resolveSafePath(slidesDir, destName));
+    }
+
+    // Copy per-shape transparent PNG layers & generate SlideScene JSONs
+    if (fs.existsSync(manifestPath)) {
+      const rawJson = fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(rawJson);
+      const manifestSlides: PptLayerManifestSlide[] = Array.isArray(parsed) ? parsed : [parsed];
+
+      for (const ms of manifestSlides) {
+        if (!ms || !ms.index) continue;
+        const bgSrc = path.resolve(tmpDir, ms.bgFile);
+        if (fs.existsSync(bgSrc)) {
+          fs.copyFileSync(bgSrc, resolveSafePath(slidesDir, ms.bgFile));
+        }
+
+        const rawEls = Array.isArray(ms.elements) ? ms.elements : ms.elements ? [ms.elements] : [];
+        const sceneElements: SlideSceneElement[] = [];
+
+        for (let k = 0; k < rawEls.length; k++) {
+          const item = rawEls[k];
+          if (!item?.file) continue;
+          const elSrc = path.resolve(tmpDir, item.file);
+          if (!fs.existsSync(elSrc)) continue;
+          fs.copyFileSync(elSrc, resolveSafePath(slidesDir, item.file));
+
+          sceneElements.push({
+            id: `el_${k + 1}`,
+            kind: item.kind || 'shape',
+            label: item.label || `Thực thể ${k + 1}`,
+            bbox: { x: item.x, y: item.y, w: item.w, h: item.h },
+            svgMarkup: '',
+            imageFile: item.file,
+            animation: {
+              entrance: 'fadeUp',
+              delay: 0,
+              duration: 0.55,
+              idleMotion: 'none',
+            },
+          });
+        }
+
+        const choreographed = autoChoreographElements(
+          sceneElements,
+          5.0,
+          motionPreset,
+          width
+        );
+
+        const sceneFile = `slide_${padSlideNumber(ms.index)}.scene.json`;
+        const scene: SlideScene = {
+          width,
+          height,
+          defsSvg: '',
+          backgroundSvg: '',
+          backgroundImageFile: ms.bgFile,
+          renderSource: 'powerpoint-layers',
+          elements: choreographed,
+          choreographedBy: 'auto',
+        };
+        fs.writeFileSync(resolveSafePath(slidesDir, sceneFile), JSON.stringify(scene), 'utf8');
+        sceneMetaMap.set(ms.index, { sceneFile, elementCount: choreographed.length });
+      }
+    }
+
+    return { ok: true, sceneMetaMap };
+  } catch (err) {
+    console.warn('PowerPoint COM render fallback triggered:', err);
+    return { ok: false, sceneMetaMap };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
 async function tryRenderWithLibreOffice(
   pptxPath: string,
   slidesDir: string,
   expectedCount: number
 ): Promise<boolean> {
   const loCmd = await detectCommand(['soffice', 'libreoffice']);
-  const gsCmd = await detectCommand(['gs']);
+  const gsCmd = await detectCommand(GHOSTSCRIPT_CANDIDATES);
   if (!loCmd || !gsCmd) return false;
 
   const tmpDir = path.resolve(slidesDir, `_lo_tmp_${Date.now()}`);
@@ -1713,49 +2175,83 @@ export async function importPptxFile(
     });
   }
 
-  onProgress?.(35, 'Đang kết xuất hình ảnh độ phân giải cao cho từng slide...');
+  onProgress?.(32, 'Đang kiểm tra & tự động cài đặt font chữ còn thiếu...');
+  await ensurePptxFontsInstalled(zip);
+
+  onProgress?.(38, 'Đang kết xuất hình ảnh độ phân giải cao cho từng slide...');
 
   let renderEngine: RenderEngine = 'ooxml';
-  const libreOfficeWorked = await tryRenderWithLibreOffice(savedPptxPath, slidesDir, slidesMeta.length);
+  let sceneMetaMap = new Map<number, { sceneFile: string; elementCount: number }>();
 
-  if (libreOfficeWorked) {
-    renderEngine = 'libreoffice';
-    onProgress?.(92, 'Đã kết xuất toàn bộ slide bằng LibreOffice.');
+  const pptResult = await tryRenderWithPowerPoint(
+    savedPptxPath,
+    slidesDir,
+    slidesMeta.length,
+    canvasW,
+    canvasH,
+    DEFAULT_VIDEO_SETTINGS.motionPreset || 'designer'
+  );
+
+  if (pptResult.ok) {
+    renderEngine = 'powerpoint';
+    sceneMetaMap = pptResult.sceneMetaMap;
+    onProgress?.(94, 'Đã kết xuất 100% chuẩn PowerPoint kèm tách lớp thực thể trong suốt.');
   } else {
-    for (let i = 0; i < slidesMeta.length; i++) {
-      const sm = slidesMeta[i];
-      const imageFile = `slide_${padSlideNumber(sm.index)}.png`;
-      const outPath = resolveSafePath(slidesDir, imageFile);
-      await renderSlideOoxmlToPng({
-        zip,
-        slidePath: sm.slidePath,
-        slideXml: sm.slideXml,
-        slideRels: sm.slideRels,
-        slideEmuW,
-        slideEmuH,
-        canvasW,
-        canvasH,
-        theme,
-        slideIndex: sm.index,
-        outputPath: outPath,
-      });
-      const pct = 35 + Math.round(((i + 1) / slidesMeta.length) * 58);
-      onProgress?.(pct, `Đang kết xuất slide ${i + 1}/${slidesMeta.length}...`);
+    const libreOfficeWorked = await tryRenderWithLibreOffice(savedPptxPath, slidesDir, slidesMeta.length);
+
+    if (libreOfficeWorked) {
+      renderEngine = 'libreoffice';
+      onProgress?.(94, 'Đã kết xuất toàn bộ slide bằng LibreOffice.');
+    } else {
+      for (let i = 0; i < slidesMeta.length; i++) {
+        const sm = slidesMeta[i];
+        const imageFile = `slide_${padSlideNumber(sm.index)}.png`;
+        const sceneFile = `slide_${padSlideNumber(sm.index)}.scene.json`;
+        const outPath = resolveSafePath(slidesDir, imageFile);
+        const sceneOutPath = resolveSafePath(slidesDir, sceneFile);
+        const scene = await renderSlideOoxmlToPng({
+          zip,
+          slidePath: sm.slidePath,
+          slideXml: sm.slideXml,
+          slideRels: sm.slideRels,
+          slideEmuW,
+          slideEmuH,
+          canvasW,
+          canvasH,
+          theme,
+          slideIndex: sm.index,
+          outputPath: outPath,
+          sceneOutputPath: sceneOutPath,
+          motionPreset: DEFAULT_VIDEO_SETTINGS.motionPreset,
+          estimatedDuration: DEFAULT_VIDEO_SETTINGS.silentSlideDuration,
+        });
+        if (scene) {
+          sceneMetaMap.set(sm.index, { sceneFile, elementCount: scene.elements.length });
+        }
+        const pct = 35 + Math.round(((i + 1) / slidesMeta.length) * 58);
+        onProgress?.(pct, `Đang kết xuất slide ${i + 1}/${slidesMeta.length}...`);
+      }
     }
   }
 
   const now = Date.now();
-  const slides: SlideItem[] = slidesMeta.map((sm) => ({
-    id: `slide_${padSlideNumber(sm.index)}`,
-    index: sm.index,
-    title: sm.title,
-    imageFile: `slide_${padSlideNumber(sm.index)}.png`,
-    imageUpdatedAt: now,
-    originalNotes: sm.notes,
-    notes: sm.notes,
-    useCustomVoice: false,
-    audioStatus: 'idle',
-  }));
+  const slides: SlideItem[] = slidesMeta.map((sm) => {
+    const sMeta = sceneMetaMap.get(sm.index);
+    return {
+      id: `slide_${padSlideNumber(sm.index)}`,
+      index: sm.index,
+      title: sm.title,
+      imageFile: `slide_${padSlideNumber(sm.index)}.png`,
+      imageUpdatedAt: now,
+      sceneFile: sMeta?.sceneFile,
+      sceneElementCount: sMeta?.elementCount,
+      motionChoreographedBy: sMeta ? 'auto' : undefined,
+      originalNotes: sm.notes,
+      notes: sm.notes,
+      useCustomVoice: false,
+      audioStatus: 'idle',
+    };
+  });
 
   const cleanName = originalFileName.replace(/\.pptx$/i, '').trim() || 'Bài thuyết trình';
   const project: ProjectData = {
@@ -1774,5 +2270,142 @@ export async function importPptxFile(
 
   saveProject(project);
   onProgress?.(100, 'Hoàn tất phân tích file PowerPoint.');
+  return project;
+}
+
+/**
+ * Backfills per-element `.scene.json` files from `source.pptx` for projects
+ * that were imported before element-level animation support was added.
+ */
+export async function ensureProjectScenes(project: ProjectData): Promise<ProjectData> {
+  const slidesDir = getSlidesDir(project.id);
+  const sourcePptxPath = resolveSafePath(getProjectDir(project.id), 'source.pptx');
+
+  // Auto-upgrade OOXML or flat-PowerPoint projects to PowerPoint transparent per-shape PNG layers
+  const hasPptLayers = project.slides.every((s) => {
+    if (!s.sceneFile) return false;
+    const p = resolveSafePath(slidesDir, s.sceneFile);
+    if (!fs.existsSync(p)) return false;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as SlideScene;
+      return parsed.renderSource === 'powerpoint-layers';
+    } catch {
+      return false;
+    }
+  });
+
+  if (
+    (project.renderEngine === 'ooxml' || (project.renderEngine === 'powerpoint' && !hasPptLayers)) &&
+    findWindowsPowerPointExe() &&
+    fs.existsSync(sourcePptxPath)
+  ) {
+    const pptResult = await tryRenderWithPowerPoint(
+      sourcePptxPath,
+      slidesDir,
+      project.slides.length,
+      project.slideWidth || 1920,
+      project.slideHeight || 1080,
+      project.videoSettings.motionPreset || 'designer'
+    );
+    if (pptResult.ok) {
+      const now = Date.now();
+      project.renderEngine = 'powerpoint';
+      for (const slide of project.slides) {
+        const sMeta = pptResult.sceneMetaMap.get(slide.index);
+        slide.imageUpdatedAt = now;
+        slide.sceneFile = sMeta?.sceneFile;
+        slide.sceneElementCount = sMeta?.elementCount;
+        slide.motionChoreographedBy = sMeta ? 'auto' : undefined;
+      }
+      saveProject(project);
+      console.log(
+        `[PowerPoint Layers] Auto-upgraded ${project.slides.length} slides with transparent per-shape PNG layers for ${project.id}.`
+      );
+      return project;
+    }
+  }
+
+  if (project.renderEngine !== 'ooxml') {
+    return project;
+  }
+
+  const needsExtraction = project.slides.some(
+    (s) => !s.sceneFile || !fs.existsSync(resolveSafePath(slidesDir, s.sceneFile))
+  );
+  if (!needsExtraction) return project;
+  if (!fs.existsSync(sourcePptxPath)) return project;
+
+  const zip = await JSZip.loadAsync(fs.readFileSync(sourcePptxPath));
+  const presEntry = zip.file('ppt/presentation.xml');
+  if (!presEntry) return project;
+
+  const presXml = await presEntry.async('string');
+  const presParsed = xmlParser.parse(presXml);
+  const presRels = await readRels(zip, 'ppt/presentation.xml');
+
+  const sldSz = presParsed?.['p:presentation']?.['p:sldSz'];
+  const slideEmuW = safeNum(sldSz?.['@_cx'], 12192000);
+  const slideEmuH = safeNum(sldSz?.['@_cy'], 6858000);
+
+  const sldIds = toArray(presParsed?.['p:presentation']?.['p:sldIdLst']?.['p:sldId']);
+  const slidePaths: string[] = [];
+  for (const sldId of sldIds) {
+    const rId = sldId?.['@_r:id'];
+    if (!rId || !presRels[rId]) continue;
+    const target = resolveZipTarget('ppt/presentation.xml', presRels[rId].target);
+    if (zip.file(target)) slidePaths.push(target);
+  }
+
+  const themeEntry = zip.file('ppt/theme/theme1.xml');
+  const themeXml = themeEntry ? await themeEntry.async('string') : null;
+  const theme = resolveThemeColors(themeXml);
+  const preset = project.videoSettings.motionPreset || 'smooth';
+
+  let updated = false;
+  for (let i = 0; i < project.slides.length && i < slidePaths.length; i++) {
+    const slide = project.slides[i];
+    const sceneFile = `slide_${padSlideNumber(slide.index)}.scene.json`;
+    const sceneOutPath = resolveSafePath(slidesDir, sceneFile);
+    if (slide.sceneFile && fs.existsSync(sceneOutPath)) continue;
+
+    const slidePath = slidePaths[i];
+    const slideXml = await zip.file(slidePath)!.async('string');
+    const slideRels = await readRels(zip, slidePath);
+    const outPath = resolveSafePath(slidesDir, slide.imageFile);
+
+    try {
+      const scene = await renderSlideOoxmlToPng({
+        zip,
+        slidePath,
+        slideXml,
+        slideRels,
+        slideEmuW,
+        slideEmuH,
+        canvasW: project.slideWidth,
+        canvasH: project.slideHeight,
+        theme,
+        slideIndex: slide.index,
+        outputPath: outPath,
+        sceneOutputPath: sceneOutPath,
+        skipPngRender: true,
+        motionPreset: preset,
+        estimatedDuration: slide.audioDuration
+          ? project.videoSettings.preDelay + slide.audioDuration + project.videoSettings.postDelay
+          : project.videoSettings.silentSlideDuration,
+      });
+      if (scene) {
+        slide.sceneFile = sceneFile;
+        slide.sceneElementCount = scene.elements.length;
+        slide.motionChoreographedBy = 'auto';
+        updated = true;
+      }
+    } catch (err) {
+      console.warn(`ensureProjectScenes failed for slide ${slide.index}:`, err);
+    }
+  }
+
+  if (updated) {
+    saveProject(project);
+  }
   return project;
 }

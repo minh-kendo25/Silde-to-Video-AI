@@ -12,12 +12,26 @@ import {
   VolumeX,
 } from 'lucide-react';
 import {
+  MOTION_PRESET_OPTIONS,
   formatTimecode,
   getSlideEffectiveDuration,
+  type MotionPreset,
   type ProjectData,
   type SlideItem,
+  type SlideScene,
 } from '../types/project';
-import { getSlideAudioUrl, getSlideImageUrl } from '../services/api';
+import {
+  getSlideAssetUrl,
+  getSlideAudioUrl,
+  getSlideImageUrl,
+  getSlideSceneApi,
+} from '../services/api';
+import {
+  buildSvgElementTransformAttr,
+  computeDesignerCursorState,
+  computeElementMotionFrame,
+  computeKenBurnsTransform,
+} from '../utils/slideMotion';
 
 export interface TimelineSegment {
   slide: SlideItem;
@@ -109,6 +123,9 @@ export function PreviewStage({
   const [isMuted, setIsMuted] = useState(false);
   const [isUploadingAsset, setIsUploadingAsset] = useState(false);
   const [assetMessage, setAssetMessage] = useState<string | null>(null);
+  const [sceneCache, setSceneCache] = useState<Record<string, SlideScene | null>>({});
+
+  const motionPreset: MotionPreset = project.videoSettings.motionPreset || 'smooth';
 
   const { segments, totalDuration } = useMemo(() => buildTimelineSegments(project), [project]);
 
@@ -127,6 +144,124 @@ export function PreviewStage({
     previewMode === 'video'
       ? activeSegment?.slide || project.slides[0]
       : project.slides.find((s) => s.index === selectedIndex) || project.slides[0];
+
+  const activeSceneKey = displayedSlide
+    ? `${project.id}:${displayedSlide.index}:${project.updatedAt}:${motionPreset}`
+    : null;
+  const activeScene = activeSceneKey ? sceneCache[activeSceneKey] ?? null : null;
+
+  // Load & cache scene for PowerPoint transparent layers or OOXML SVG slides
+  useEffect(() => {
+    if (
+      (project.renderEngine !== 'ooxml' && project.renderEngine !== 'powerpoint') ||
+      !displayedSlide ||
+      !activeSceneKey ||
+      motionPreset === 'none'
+    ) {
+      return;
+    }
+    if (Object.prototype.hasOwnProperty.call(sceneCache, activeSceneKey)) return;
+
+    let cancelled = false;
+    void getSlideSceneApi(project.id, displayedSlide.index).then((scene) => {
+      if (cancelled) return;
+      setSceneCache((prev) => ({ ...prev, [activeSceneKey]: scene }));
+    });
+
+    const nextSlide = project.slides.find((s) => s.index === displayedSlide.index + 1);
+    if (nextSlide) {
+      const nextKey = `${project.id}:${nextSlide.index}:${project.updatedAt}:${motionPreset}`;
+      if (!Object.prototype.hasOwnProperty.call(sceneCache, nextKey)) {
+        void getSlideSceneApi(project.id, nextSlide.index).then((scene) => {
+          if (cancelled) return;
+          setSceneCache((prev) => ({ ...prev, [nextKey]: scene }));
+        });
+      }
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [displayedSlide, activeSceneKey, motionPreset, project.id, project.updatedAt, project.slides, sceneCache]);
+
+  const localSlideTime = useMemo(() => {
+    if (previewMode !== 'video' || !activeSegment) return 0;
+    return Math.max(0, currentTime - activeSegment.startTime);
+  }, [previewMode, activeSegment, currentTime]);
+
+  const activeSlideDuration = activeSegment?.duration || project.videoSettings.silentSlideDuration || 4;
+
+  const isPowerPointLayerScene = Boolean(
+    previewMode === 'video' &&
+      motionPreset !== 'none' &&
+      activeScene &&
+      activeScene.renderSource === 'powerpoint-layers' &&
+      activeScene.backgroundImageFile &&
+      activeScene.elements.length > 0
+  );
+
+  const animatedSvgMarkup = useMemo(() => {
+    if (
+      previewMode !== 'video' ||
+      motionPreset === 'none' ||
+      !activeScene ||
+      activeScene.renderSource === 'powerpoint-layers' ||
+      activeScene.elements.length === 0
+    ) {
+      return null;
+    }
+    const groups = activeScene.elements.map((el) => {
+      const frame = computeElementMotionFrame(
+        el,
+        localSlideTime,
+        activeSlideDuration,
+        motionPreset
+      );
+      if (frame.opacity <= 0.001) return '';
+      const transformAttr = buildSvgElementTransformAttr(frame);
+      const opacityAttr = frame.opacity < 0.999 ? ` opacity="${frame.opacity}"` : '';
+      return `<g${opacityAttr}${transformAttr}>${el.svgMarkup}</g>`;
+    });
+    return `<defs>${activeScene.defsSvg}</defs>${activeScene.backgroundSvg}${groups.join('')}`;
+  }, [previewMode, motionPreset, activeScene, localSlideTime, activeSlideDuration]);
+
+  const designerCursor = useMemo(() => {
+    if (
+      previewMode !== 'video' ||
+      motionPreset !== 'designer' ||
+      !activeScene ||
+      activeScene.elements.length === 0
+    ) {
+      return null;
+    }
+    return computeDesignerCursorState(activeScene, localSlideTime, motionPreset);
+  }, [previewMode, motionPreset, activeScene, localSlideTime]);
+
+  const kenBurnsStyle = useMemo(() => {
+    if (
+      previewMode !== 'video' ||
+      motionPreset === 'none' ||
+      !displayedSlide ||
+      animatedSvgMarkup ||
+      isPowerPointLayerScene
+    ) {
+      return undefined;
+    }
+    const kb = computeKenBurnsTransform(
+      localSlideTime,
+      activeSlideDuration,
+      displayedSlide.index,
+      motionPreset
+    );
+    return {
+      transform: `scale(${kb.scale.toFixed(4)}) translate(${kb.txPercent.toFixed(2)}%, ${kb.tyPercent.toFixed(2)}%)`,
+      transformOrigin: 'center center',
+      willChange: 'transform',
+    } as React.CSSProperties;
+  }, [previewMode, motionPreset, displayedSlide, animatedSvgMarkup, localSlideTime, activeSlideDuration]);
+
+  const motionPresetLabel =
+    MOTION_PRESET_OPTIONS.find((m) => m.id === motionPreset)?.label || 'Mượt mà';
 
   // Keep selected slide synced while playing video preview
   useEffect(() => {
@@ -380,11 +515,13 @@ export function PreviewStage({
             </span>
             <span>·</span>
             <span>
-              {project.renderEngine === 'libreoffice'
-                ? 'LibreOffice'
-                : project.renderEngine === 'pdf'
-                  ? 'PDF HD'
-                  : 'OOXML'}
+              {project.renderEngine === 'powerpoint'
+                ? 'PowerPoint HD'
+                : project.renderEngine === 'libreoffice'
+                  ? 'LibreOffice'
+                  : project.renderEngine === 'pdf'
+                    ? 'PDF HD'
+                    : 'OOXML'}
             </span>
           </div>
         </div>
@@ -431,13 +568,212 @@ export function PreviewStage({
               maxWidth: '960px',
             }}
           >
-            <img
-              key={`${displayedSlide.id}-${displayedSlide.imageUpdatedAt}-${previewMode}`}
-              src={getSlideImageUrl(project.id, displayedSlide)}
-              alt={`Slide ${displayedSlide.index}`}
-              referrerPolicy="no-referrer"
-              className={`w-full h-full object-contain select-none ${transitionAnimClass}`}
-            />
+            {isPowerPointLayerScene && activeScene && activeScene.backgroundImageFile ? (
+              <svg
+                key={`ppt-layers-${displayedSlide.id}-${previewMode}`}
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox={`0 0 ${activeScene.width} ${activeScene.height}`}
+                preserveAspectRatio="xMidYMid meet"
+                className={`w-full h-full select-none ${transitionAnimClass}`}
+              >
+                <image
+                  href={getSlideAssetUrl(
+                    project.id,
+                    activeScene.backgroundImageFile,
+                    displayedSlide.imageUpdatedAt
+                  )}
+                  x="0"
+                  y="0"
+                  width={activeScene.width}
+                  height={activeScene.height}
+                  preserveAspectRatio="none"
+                />
+                {activeScene.elements.map((el) => {
+                  if (!el.imageFile) return null;
+                  const frame = computeElementMotionFrame(
+                    el,
+                    localSlideTime,
+                    activeSlideDuration,
+                    motionPreset
+                  );
+                  if (frame.opacity <= 0.001) return null;
+                  const parts: string[] = [];
+                  if (frame.tx !== 0 || frame.ty !== 0) {
+                    parts.push(`translate(${frame.tx} ${frame.ty})`);
+                  }
+                  if (Math.abs(frame.scale - 1) > 0.0001) {
+                    parts.push(
+                      `translate(${frame.originX} ${frame.originY}) scale(${frame.scale}) translate(${-frame.originX} ${-frame.originY})`
+                    );
+                  }
+                  return (
+                    <g
+                      key={el.id}
+                      opacity={frame.opacity}
+                      transform={parts.length > 0 ? parts.join(' ') : undefined}
+                    >
+                      <image
+                        href={getSlideAssetUrl(
+                          project.id,
+                          el.imageFile,
+                          displayedSlide.imageUpdatedAt
+                        )}
+                        x={el.bbox.x}
+                        y={el.bbox.y}
+                        width={el.bbox.w}
+                        height={el.bbox.h}
+                        preserveAspectRatio="xMidYMid meet"
+                      />
+                    </g>
+                  );
+                })}
+              </svg>
+            ) : animatedSvgMarkup && activeScene ? (
+              <svg
+                key={`svg-${displayedSlide.id}-${previewMode}`}
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox={`0 0 ${activeScene.width} ${activeScene.height}`}
+                className={`w-full h-full select-none ${transitionAnimClass}`}
+                dangerouslySetInnerHTML={{ __html: animatedSvgMarkup }}
+              />
+            ) : (
+              <img
+                key={`${displayedSlide.id}-${displayedSlide.imageUpdatedAt}-${previewMode}`}
+                src={getSlideImageUrl(project.id, displayedSlide)}
+                alt={`Slide ${displayedSlide.index}`}
+                referrerPolicy="no-referrer"
+                style={kenBurnsStyle}
+                className={`w-full h-full object-contain select-none ${transitionAnimClass}`}
+              />
+            )}
+
+            {/* Figma / UI Designer Cursor & Selection Box Overlay */}
+            {designerCursor && designerCursor.visible && activeScene && (
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox={`0 0 ${activeScene.width} ${activeScene.height}`}
+                className="absolute inset-0 w-full h-full pointer-events-none select-none z-10"
+              >
+                {designerCursor.selectedBox && (
+                  <g opacity={designerCursor.selectedBox.opacity}>
+                    <rect
+                      x={designerCursor.selectedBox.x}
+                      y={designerCursor.selectedBox.y}
+                      width={designerCursor.selectedBox.w}
+                      height={designerCursor.selectedBox.h}
+                      fill="rgba(37, 99, 235, 0.05)"
+                      stroke="#2563EB"
+                      strokeWidth="3"
+                    />
+                    {/* 4 Figma corner resize handles */}
+                    {[
+                      [designerCursor.selectedBox.x, designerCursor.selectedBox.y],
+                      [
+                        designerCursor.selectedBox.x + designerCursor.selectedBox.w,
+                        designerCursor.selectedBox.y,
+                      ],
+                      [
+                        designerCursor.selectedBox.x,
+                        designerCursor.selectedBox.y + designerCursor.selectedBox.h,
+                      ],
+                      [
+                        designerCursor.selectedBox.x + designerCursor.selectedBox.w,
+                        designerCursor.selectedBox.y + designerCursor.selectedBox.h,
+                      ],
+                    ].map(([hx, hy], idx) => (
+                      <rect
+                        key={idx}
+                        x={hx - 6}
+                        y={hy - 6}
+                        width="12"
+                        height="12"
+                        rx="2"
+                        fill="#FFFFFF"
+                        stroke="#2563EB"
+                        strokeWidth="2.5"
+                      />
+                    ))}
+                    {/* Dimension badge pill */}
+                    <g
+                      transform={`translate(${
+                        designerCursor.selectedBox.x + designerCursor.selectedBox.w / 2
+                      }, ${designerCursor.selectedBox.y + designerCursor.selectedBox.h + 18})`}
+                    >
+                      <rect x="-56" y="-14" width="112" height="28" rx="6" fill="#2563EB" />
+                      <text
+                        x="0"
+                        y="5"
+                        textAnchor="middle"
+                        fontFamily="Segoe UI, Arial, sans-serif"
+                        fontSize="16"
+                        fontWeight="600"
+                        fill="#FFFFFF"
+                      >
+                        {designerCursor.selectedBox.label}
+                      </text>
+                    </g>
+                  </g>
+                )}
+
+                {/* Click ripple */}
+                {designerCursor.clickRipple > 0 && designerCursor.clickRipple < 1 && (
+                  <circle
+                    cx={designerCursor.x}
+                    cy={designerCursor.y}
+                    r={10 + designerCursor.clickRipple * 34}
+                    fill="none"
+                    stroke="#2563EB"
+                    strokeWidth="3.5"
+                    opacity={1 - designerCursor.clickRipple}
+                  />
+                )}
+
+                {/* Figma-style Designer Pointer Cursor + Name Tag */}
+                <g
+                  opacity={designerCursor.opacity}
+                  transform={`translate(${designerCursor.x}, ${designerCursor.y}) scale(${
+                    designerCursor.clicking ? 0.9 : 1
+                  })`}
+                >
+                  <path
+                    d="M0 0 L0 36 L10 27 L18 42 L25 38 L17 23 L29 22 Z"
+                    fill="#1D4ED8"
+                    stroke="#FFFFFF"
+                    strokeWidth="3"
+                    strokeLinejoin="round"
+                  />
+                  <g transform="translate(24, 30)">
+                    <rect x="0" y="0" width="96" height="28" rx="6" fill="#2563EB" />
+                    <text
+                      x="48"
+                      y="19"
+                      textAnchor="middle"
+                      fontFamily="Segoe UI, Arial, sans-serif"
+                      fontSize="15"
+                      fontWeight="700"
+                      fill="#FFFFFF"
+                    >
+                      Designer
+                    </text>
+                  </g>
+                </g>
+              </svg>
+            )}
+
+            {/* Active Motion Badge in Video Preview */}
+            {previewMode === 'video' && motionPreset !== 'none' && (
+              <div className="absolute top-3 left-3 pointer-events-none">
+                <div className="px-2.5 py-1 rounded-md bg-black/65 border border-white/15 text-[11px] text-slate-100 backdrop-blur-xs flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  <span>{motionPresetLabel}</span>
+                  {activeScene && activeScene.elements.length > 0 && (
+                    <span className="text-slate-300 font-mono-tabular">
+                      · {activeScene.elements.length} thực thể
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Notice when previewing a slide that doesn't have AI audio generated yet */}
             {previewMode === 'video' && !displayedSlide.audioFile && (

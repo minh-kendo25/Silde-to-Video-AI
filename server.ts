@@ -7,15 +7,24 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import {
   padSlideNumber,
+  type ElementAnimation,
+  type MotionPreset,
   type ProjectData,
   type VideoSettings,
   type VoiceConfig,
 } from './src/types/project.ts';
 import {
+  ensureProjectScenes,
   getSystemCapabilities,
   importPptxFile,
   renderPdfToPngs,
 } from './server/pptxService.ts';
+import {
+  applyMotionPresetToProject,
+  choreographSlideWithAi,
+  loadSlideScene,
+  updateSlideElementAnimation,
+} from './server/motionService.ts';
 import {
   assertValidFilename,
   assertValidProjectId,
@@ -245,14 +254,15 @@ async function startServer() {
   });
 
   // Load single project
-  app.get('/api/projects/:id', (req, res) => {
+  app.get('/api/projects/:id', async (req, res) => {
     try {
       const projectId = assertValidProjectId(req.params.id);
       const project = loadProject(projectId);
       if (!project) {
         return res.status(404).json({ error: 'Không tìm thấy dự án.' });
       }
-      res.json({ project });
+      const ready = await ensureProjectScenes(project);
+      res.json({ project: ready });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Yêu cầu không hợp lệ.' });
     }
@@ -270,7 +280,7 @@ async function startServer() {
   });
 
   // Update project global settings (name, globalVoice, videoSettings)
-  app.patch('/api/projects/:id', (req, res) => {
+  app.patch('/api/projects/:id', async (req, res) => {
     try {
       const projectId = assertValidProjectId(req.params.id);
       const project = loadProject(projectId);
@@ -283,6 +293,8 @@ async function startServer() {
         globalVoice?: VoiceConfig;
         videoSettings?: VideoSettings;
       };
+
+      const prevPreset = project.videoSettings.motionPreset || 'smooth';
 
       if (typeof name === 'string' && name.trim()) {
         project.name = name.trim().slice(0, 140);
@@ -305,10 +317,89 @@ async function startServer() {
         };
       }
 
+      const nextPreset = project.videoSettings.motionPreset || 'smooth';
+      if (nextPreset !== prevPreset) {
+        const updated = await applyMotionPresetToProject(project, nextPreset);
+        return res.json({ project: updated });
+      }
+
       saveProject(project);
       res.json({ project });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể cập nhật dự án.' });
+    }
+  });
+
+  // Get animated SVG scene for a slide
+  app.get('/api/projects/:id/slides/:index/scene', async (req, res) => {
+    try {
+      const projectId = assertValidProjectId(req.params.id);
+      const slideIndex = Number(req.params.index);
+      const project = loadProject(projectId);
+      if (!project) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+      const ready = await ensureProjectScenes(project);
+      const slide = ready.slides.find((s) => s.index === slideIndex);
+      if (!slide) return res.status(404).json({ error: 'Không tìm thấy slide.' });
+      const scene = loadSlideScene(ready.id, slide);
+      res.json({ scene });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể tải dữ liệu chuyển động.' });
+    }
+  });
+
+  // AI-choreograph a single slide's elements synced to Speaker Notes
+  app.post('/api/projects/:id/slides/:index/choreograph', async (req, res) => {
+    try {
+      const projectId = assertValidProjectId(req.params.id);
+      const slideIndex = Number(req.params.index);
+      const project = loadProject(projectId);
+      if (!project) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+      const result = await choreographSlideWithAi(project, slideIndex);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể biên đạo animation.' });
+    }
+  });
+
+  // Choreograph all slides (mode: 'ai' | 'preset')
+  app.post('/api/projects/:id/choreograph-all', async (req, res) => {
+    try {
+      const projectId = assertValidProjectId(req.params.id);
+      const project = loadProject(projectId);
+      if (!project) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+      const { mode, preset } = (req.body || {}) as { mode?: 'ai' | 'preset'; preset?: MotionPreset };
+
+      if (mode === 'preset' && preset) {
+        const updated = await applyMotionPresetToProject(project, preset);
+        return res.json({ project: updated, usedAi: false });
+      }
+
+      let latest = await ensureProjectScenes(project);
+      let aiCount = 0;
+      for (const slide of latest.slides) {
+        const r = await choreographSlideWithAi(latest, slide.index);
+        latest = r.project;
+        if (r.usedAi) aiCount++;
+      }
+      res.json({ project: latest, usedAi: aiCount > 0, aiCount });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể biên đạo toàn bộ slide.' });
+    }
+  });
+
+  // Update a single entity's animation on a slide
+  app.put('/api/projects/:id/slides/:index/scene/:elementId', async (req, res) => {
+    try {
+      const projectId = assertValidProjectId(req.params.id);
+      const slideIndex = Number(req.params.index);
+      const elementId = String(req.params.elementId || '');
+      const project = loadProject(projectId);
+      if (!project) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+      const patch = (req.body || {}) as Partial<ElementAnimation>;
+      const result = await updateSlideElementAnimation(project, slideIndex, elementId, patch);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể cập nhật animation thực thể.' });
     }
   });
 
@@ -582,17 +673,31 @@ async function startServer() {
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
-    const unsubscribe = subscribeExportJob(req.params.jobId, (updated) => {
+    let unsubscribe: (() => void) | null = null;
+    let closed = false;
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      unsubscribe?.();
+      unsubscribe = null;
+    };
+
+    unsubscribe = subscribeExportJob(req.params.jobId, (updated) => {
+      if (closed || res.writableEnded) return;
       res.write(`data: ${JSON.stringify(updated)}\n\n`);
       if (updated.status === 'completed' || updated.status === 'error') {
-        unsubscribe();
+        cleanup();
         res.end();
       }
     });
 
-    req.on('close', () => {
-      unsubscribe();
-    });
+    if (closed) {
+      unsubscribe?.();
+      unsubscribe = null;
+    }
+
+    req.on('close', cleanup);
   });
 
   // Serve slide images safely
@@ -678,7 +783,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Slide to Video AI server running on http://0.0.0.0:${PORT}`);
+    console.log(`Slide to Video AI server running on http://localhost:${PORT}`);
   });
 }
 

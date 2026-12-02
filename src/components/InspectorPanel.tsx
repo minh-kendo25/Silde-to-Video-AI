@@ -8,17 +8,21 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Sparkles,
   Trash2,
   Volume2,
+  Wand2,
 } from 'lucide-react';
 import {
   LANGUAGE_OPTIONS,
+  MOTION_PRESET_OPTIONS,
   PAUSE_OPTIONS,
   STYLE_OPTIONS,
   VOICE_OPTIONS,
   formatTimecode,
   padSlideNumber,
   type LanguageHint,
+  type MotionPreset,
   type PauseStyle,
   type ProjectData,
   type SlideItem,
@@ -33,6 +37,7 @@ interface InspectorPanelProps {
   slide: SlideItem | null;
   isGeneratingAudio: boolean;
   isExportingSlide: boolean;
+  isChoreographing: boolean;
   onChangeNotes: (slideIndex: number, notes: string) => void;
   onUpdateGlobalVoice: (voice: VoiceConfig) => void;
   onUpdateSlideVoice: (
@@ -42,6 +47,9 @@ interface InspectorPanelProps {
   ) => void;
   onGenerateAudio: (slideIndex: number) => void;
   onExportSingleSlide: (slideIndex: number) => void;
+  onUpdateMotionPreset: (preset: MotionPreset) => void;
+  onChoreographSlide: (slideIndex: number) => void;
+  onChoreographAll: () => void;
 }
 
 export function InspectorPanel({
@@ -49,11 +57,15 @@ export function InspectorPanel({
   slide,
   isGeneratingAudio,
   isExportingSlide,
+  isChoreographing,
   onChangeNotes,
   onUpdateGlobalVoice,
   onUpdateSlideVoice,
   onGenerateAudio,
   onExportSingleSlide,
+  onUpdateMotionPreset,
+  onChoreographSlide,
+  onChoreographAll,
 }: InspectorPanelProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [audioPlaying, setAudioPlaying] = useState(false);
@@ -466,6 +478,77 @@ export function InspectorPanel({
             </button>
           </div>
         )}
+      </section>
+
+      {/* Section 4: Auto-Animation & AI Motion Choreography */}
+      <section className="p-4 border-t border-slate-200 dark:border-[#243044] space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <Wand2 className="w-3.5 h-3.5 text-blue-500" />
+            <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              Chuyển động &amp; Animation
+            </h2>
+          </div>
+          <span className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#1A2232] text-slate-600 dark:text-slate-300">
+            {slide.sceneElementCount ? `${slide.sceneElementCount} thực thể` : 'Ken Burns'}
+            {slide.motionChoreographedBy === 'ai' ? ' · AI' : ''}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          {MOTION_PRESET_OPTIONS.map((opt) => {
+            const active = (project.videoSettings.motionPreset || 'smooth') === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={isChoreographing}
+                onClick={() => onUpdateMotionPreset(opt.id)}
+                title={opt.description}
+                className={`px-2.5 py-1.5 rounded-md border text-[11px] font-medium text-left transition-colors ${
+                  active
+                    ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                    : 'border-slate-200 dark:border-[#2B384F] bg-slate-50 dark:bg-[#0B0F17] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-[#3A4D6D]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={isChoreographing}
+            onClick={() => onChoreographSlide(slide.index)}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] font-medium border border-blue-200 dark:border-blue-800/60 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-500/20 disabled:opacity-45 transition-colors"
+          >
+            {isChoreographing ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <Sparkles className="w-3 h-3" />
+            )}
+            <span>AI biên đạo slide</span>
+          </button>
+          <button
+            type="button"
+            disabled={isChoreographing}
+            onClick={onChoreographAll}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] font-medium border border-slate-200 dark:border-[#2B384F] bg-white dark:bg-[#161E2E] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1E293B] disabled:opacity-45 transition-colors"
+          >
+            {isChoreographing ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <Wand2 className="w-3 h-3 text-blue-500" />
+            )}
+            <span>AI toàn bộ</span>
+          </button>
+        </div>
+
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+          Mỗi thực thể (tiêu đề, văn bản, hình ảnh, bảng) tự động có hiệu ứng xuất hiện &amp; chuyển động mượt khớp lời thoại ở cả bản Xem trước Video và file MP4 xuất ra.
+        </p>
       </section>
     </aside>
   );

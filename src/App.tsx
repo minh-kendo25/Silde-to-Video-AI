@@ -9,12 +9,15 @@ import {
 } from 'lucide-react';
 import type {
   ExportJobStatus,
+  MotionPreset,
   ProjectData,
   ProjectSummary,
   VideoSettings,
   VoiceConfig,
 } from './types/project';
 import {
+  choreographAllSlidesApi,
+  choreographSlideApi,
   deleteProjectApi,
   fetchProject,
   fetchProjects,
@@ -73,6 +76,7 @@ export default function App() {
   const [showExportModal, setShowExportModal] = useState(false);
   const [activeExportJob, setActiveExportJob] = useState<ExportJobStatus | null>(null);
   const [isExportingSlide, setIsExportingSlide] = useState(false);
+  const [isChoreographing, setIsChoreographing] = useState(false);
 
   const [generatingIndices, setGeneratingIndices] = useState<Set<number>>(new Set());
   const [batchProgress, setBatchProgress] = useState<BatchAudioProgress>({
@@ -436,7 +440,8 @@ export default function App() {
       let done = 0;
       let failed = 0;
 
-      for (const slide of targets) {
+      for (let i = 0; i < targets.length; i++) {
+        const slide = targets[i];
         if (batchCancelRef.current) break;
         setBatchProgress((prev) => ({ ...prev, currentSlideIndex: slide.index }));
         const ok = await generateAudioForSlide(slide.index, true);
@@ -447,6 +452,10 @@ export default function App() {
           completed: done,
           failed,
         }));
+        // Gentle pacing between consecutive slides to avoid Gemini TTS RPM (429) bursts
+        if (i < targets.length - 1 && !batchCancelRef.current) {
+          await new Promise((r) => setTimeout(r, 2500));
+        }
       }
 
       const wasCancelled = batchCancelRef.current;
@@ -525,6 +534,67 @@ export default function App() {
       .then((updated) => setProject(updated))
       .catch(() => {});
   }, [project]);
+
+  const handleUpdateMotionPreset = useCallback(
+    async (preset: MotionPreset) => {
+      if (!project) return;
+      setIsChoreographing(true);
+      try {
+        const res = await choreographAllSlidesApi(project.id, { mode: 'preset', preset });
+        setProject(res.project);
+        showToast(
+          'success',
+          preset === 'none'
+            ? 'Đã tắt hoạt ảnh chuyển động thực thể.'
+            : 'Đã áp dụng tự động hiệu ứng chuyển động cho toàn bộ slide!'
+        );
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Không thể đổi chế độ chuyển động.');
+      } finally {
+        setIsChoreographing(false);
+      }
+    },
+    [project, showToast]
+  );
+
+  const handleChoreographSlide = useCallback(
+    async (slideIndex: number) => {
+      if (!project) return;
+      setIsChoreographing(true);
+      try {
+        const res = await choreographSlideApi(project.id, slideIndex);
+        setProject(res.project);
+        if (res.usedAi) {
+          showToast('success', `AI đã biên đạo chuyển động khớp lời thoại cho Slide ${slideIndex}!`);
+        } else {
+          showToast('info', res.warning || `Đã cập nhật biên đạo tự động cho Slide ${slideIndex}.`);
+        }
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Không thể biên đạo animation.');
+      } finally {
+        setIsChoreographing(false);
+      }
+    },
+    [project, showToast]
+  );
+
+  const handleChoreographAll = useCallback(async () => {
+    if (!project) return;
+    setIsChoreographing(true);
+    try {
+      const res = await choreographAllSlidesApi(project.id, { mode: 'ai' });
+      setProject(res.project);
+      if (res.usedAi) {
+        showToast('success', `AI đã biên đạo chuyển động cho toàn bộ ${res.project.slides.length} slide!`);
+      } else {
+        showToast('info', 'Đã áp dụng biên đạo chuyển động tự động cho toàn bộ slide.');
+      }
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Không thể biên đạo toàn bộ slide.');
+    } finally {
+      setIsChoreographing(false);
+    }
+  }, [project, showToast]);
 
   const errorSlidesCount = project
     ? project.slides.filter((s) => s.audioStatus === 'error').length
@@ -671,11 +741,15 @@ export default function App() {
                 selectedSlide ? generatingIndices.has(selectedSlide.index) : false
               }
               isExportingSlide={isExportingSlide}
+              isChoreographing={isChoreographing}
               onChangeNotes={handleChangeNotes}
               onUpdateGlobalVoice={handleUpdateGlobalVoice}
               onUpdateSlideVoice={handleUpdateSlideVoice}
               onGenerateAudio={(idx) => void generateAudioForSlide(idx)}
               onExportSingleSlide={(idx) => void handleExportSingleSlide(idx)}
+              onUpdateMotionPreset={(preset) => void handleUpdateMotionPreset(preset)}
+              onChoreographSlide={(idx) => void handleChoreographSlide(idx)}
+              onChoreographAll={() => void handleChoreographAll()}
             />
           </div>
 

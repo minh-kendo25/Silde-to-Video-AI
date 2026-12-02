@@ -1,18 +1,26 @@
 import { spawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
+import { fileURLToPath } from 'url';
+import { Worker } from 'worker_threads';
 import {
   getSlideEffectiveDuration,
   getTimelineTotalDuration,
   padSlideNumber,
   type ExportJobStatus,
+  type MotionPreset,
   type ProjectData,
   type SlideItem,
+  type SlideScene,
   type TransitionType,
   type VideoResolution,
   type VideoSettings,
 } from '../src/types/project.ts';
+import { getFfmpegBin } from './ffmpegBin.ts';
+import { loadSlideScene } from './motionService.ts';
+import { ensureProjectScenes } from './pptxService.ts';
 import {
   getAudioDir,
   getExportsDir,
@@ -21,6 +29,8 @@ import {
   resolveSafePath,
   saveProject,
 } from './storage.ts';
+
+const RENDER_WORKER_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'renderWorker.mjs');
 
 const RESOLUTION_MAP: Record<VideoResolution, { width: number; height: number; crf: string; preset: string }> = {
   '720p': { width: 1280, height: 720, crf: '21', preset: 'fast' },
@@ -79,7 +89,7 @@ function runFfmpegWithProgress(
   onProgress: (ratio: number) => void
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    const proc = spawn('ffmpeg', ['-y', '-progress', 'pipe:1', '-nostats', ...args], {
+    const proc = spawn(getFfmpegBin(), ['-y', '-progress', 'pipe:1', '-nostats', ...args], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -166,6 +176,244 @@ async function prepareSlideAudioWav(
   );
 }
 
+let cachedFastFontConfig: {
+  loadSystemFonts: boolean;
+  fontFiles?: string[];
+  defaultFontFamily: string;
+} | null = null;
+
+function getFastResvgFontConfig() {
+  if (cachedFastFontConfig) return cachedFastFontConfig;
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          'C:\\Windows\\Fonts\\segoeui.ttf',
+          'C:\\Windows\\Fonts\\segoeuib.ttf',
+          'C:\\Windows\\Fonts\\arial.ttf',
+          'C:\\Windows\\Fonts\\arialbd.ttf',
+        ]
+      : [
+          '/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf',
+          '/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf',
+          '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+          '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+        ];
+  const existing = candidates.filter((p) => fs.existsSync(p));
+  if (existing.length > 0) {
+    cachedFastFontConfig = {
+      loadSystemFonts: false,
+      fontFiles: existing,
+      defaultFontFamily: process.platform === 'win32' ? 'Segoe UI' : 'Noto Sans',
+    };
+  } else {
+    cachedFastFontConfig = {
+      loadSystemFonts: true,
+      defaultFontFamily: 'Noto Sans',
+    };
+  }
+  return cachedFastFontConfig;
+}
+
+function getSceneEntranceEndTime(scene: SlideScene, preset: MotionPreset): number {
+  if (preset === 'none') return 0;
+  let maxEnd = 0;
+  for (const el of scene.elements) {
+    if (!el.animation || el.animation.entrance === 'none') continue;
+    const end = el.animation.delay + el.animation.duration;
+    if (end > maxEnd) maxEnd = end;
+  }
+  return maxEnd;
+}
+
+async function renderAnimatedSceneSegment(params: {
+  scene: SlideScene;
+  slidesDir: string;
+  normWav: string;
+  duration: number;
+  preset: MotionPreset;
+  resCfg: { width: number; height: number; crf: string; preset: string };
+  outputPath: string;
+  isIntermediate?: boolean;
+  onProgress: (ratio: number) => void;
+}): Promise<void> {
+  const { scene, slidesDir, normWav, duration, preset, resCfg, outputPath, isIntermediate, onProgress } = params;
+  const encodePreset = isIntermediate ? 'ultrafast' : 'veryfast';
+  const entranceEnd = Math.min(duration, getSceneEntranceEndTime(scene, preset) + 0.08);
+
+  await new Promise<void>((resolve, reject) => {
+    const worker = new Worker(RENDER_WORKER_PATH, {
+      workerData: {
+        scene,
+        slidesDir,
+        normWav,
+        duration,
+        entranceEnd,
+        preset,
+        resCfg,
+        encodePreset,
+        outputPath,
+        ffmpegBin: getFfmpegBin(),
+        fontConfig: getFastResvgFontConfig(),
+      },
+    });
+
+    let settled = false;
+    worker.on('message', (msg: { type: string; ratio?: number; message?: string }) => {
+      if (msg.type === 'progress' && typeof msg.ratio === 'number') {
+        onProgress(msg.ratio);
+      } else if (msg.type === 'done' && !settled) {
+        settled = true;
+        resolve();
+      } else if (msg.type === 'error' && !settled) {
+        settled = true;
+        reject(new Error(msg.message || 'Lỗi kết xuất khung hình hoạt ảnh.'));
+      }
+    });
+
+    worker.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+
+    worker.on('exit', (code) => {
+      if (!settled && code !== 0) {
+        settled = true;
+        reject(new Error(`Worker render kết thúc với mã lỗi ${code}.`));
+      }
+    });
+  });
+}
+
+async function renderSlideSegmentMp4(params: {
+  project: ProjectData;
+  slide: SlideItem;
+  imagePath: string;
+  normWav: string;
+  duration: number;
+  settings: VideoSettings;
+  resCfg: { width: number; height: number; crf: string; preset: string };
+  outputPath: string;
+  isIntermediate?: boolean;
+  onProgress: (ratio: number) => void;
+}): Promise<void> {
+  const {
+    project,
+    slide,
+    imagePath,
+    normWav,
+    duration,
+    settings,
+    resCfg,
+    outputPath,
+    isIntermediate,
+    onProgress,
+  } = params;
+  const preset: MotionPreset = settings.motionPreset || 'smooth';
+  const encodePreset = isIntermediate ? 'ultrafast' : resCfg.preset;
+
+  if (preset !== 'none') {
+    if (project.renderEngine === 'ooxml' || project.renderEngine === 'powerpoint') {
+      const scene = loadSlideScene(project.id, slide);
+      if (scene && scene.elements.length > 0) {
+        await renderAnimatedSceneSegment({
+          scene,
+          slidesDir: getSlidesDir(project.id),
+          normWav,
+          duration,
+          preset,
+          resCfg,
+          outputPath,
+          isIntermediate,
+          onProgress,
+        });
+        return;
+      }
+    }
+
+    // Smooth Ken Burns camera motion on pixel-perfect PowerPoint / LibreOffice / PDF PNG slides
+    const fps = 30;
+    const totalFrames = Math.max(1, Math.ceil(duration * fps));
+    const maxZoom = preset === 'dynamic' ? 1.07 : preset === 'minimal' ? 1.025 : 1.045;
+    const zoomStep = ((maxZoom - 1) / totalFrames).toFixed(6);
+    const vf = `scale=${resCfg.width}:${resCfg.height}:force_original_aspect_ratio=decrease,pad=${resCfg.width}:${resCfg.height}:(ow-iw)/2:(oh-ih)/2:black,scale=${Math.round(resCfg.width * 1.25)}:${Math.round(resCfg.height * 1.25)},zoompan=z='min(zoom+${zoomStep},${maxZoom})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${resCfg.width}x${resCfg.height}:fps=${fps},setsar=1,format=yuv420p`;
+
+    await runFfmpegWithProgress(
+      [
+        '-loop',
+        '1',
+        '-i',
+        imagePath,
+        '-i',
+        normWav,
+        '-t',
+        duration.toFixed(3),
+        '-vf',
+        vf,
+        '-c:v',
+        'libx264',
+        '-preset',
+        encodePreset,
+        '-crf',
+        resCfg.crf,
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '192k',
+        '-movflags',
+        '+faststart',
+        '-shortest',
+        outputPath,
+      ],
+      duration,
+      onProgress
+    );
+    return;
+  }
+
+  // Static fast path when motionPreset === 'none'
+  const vf = `scale=${resCfg.width}:${resCfg.height}:force_original_aspect_ratio=decrease,pad=${resCfg.width}:${resCfg.height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p`;
+  await runFfmpegWithProgress(
+    [
+      '-loop',
+      '1',
+      '-framerate',
+      '30',
+      '-t',
+      duration.toFixed(3),
+      '-i',
+      imagePath,
+      '-i',
+      normWav,
+      '-vf',
+      vf,
+      '-c:v',
+      'libx264',
+      '-preset',
+      resCfg.preset,
+      '-crf',
+      resCfg.crf,
+      '-tune',
+      'stillimage',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '192k',
+      '-movflags',
+      '+faststart',
+      '-shortest',
+      outputPath,
+    ],
+    duration,
+    onProgress
+  );
+}
+
 export function startSingleSlideExport(
   project: ProjectData,
   slideIndex: number,
@@ -215,52 +463,34 @@ export function startSingleSlideExport(
 
       updateJob(jobId, {
         progress: 25,
-        message: `Đang render Slide ${slide.index} (${settings.resolution})...`,
+        message:
+          (settings.motionPreset || 'smooth') !== 'none'
+            ? `Đang render hoạt ảnh Slide ${slide.index} (${settings.resolution})...`
+            : `Đang render Slide ${slide.index} (${settings.resolution})...`,
       });
 
-      const vf = `scale=${resCfg.width}:${resCfg.height}:force_original_aspect_ratio=decrease,pad=${resCfg.width}:${resCfg.height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p`;
+      const readyProject =
+        (settings.motionPreset || 'smooth') !== 'none'
+          ? await ensureProjectScenes(project)
+          : project;
+      const readySlide = readyProject.slides.find((s) => s.index === slide.index) || slide;
 
-      await runFfmpegWithProgress(
-        [
-          '-loop',
-          '1',
-          '-framerate',
-          '30',
-          '-t',
-          duration.toFixed(3),
-          '-i',
-          imagePath,
-          '-i',
-          normWav,
-          '-vf',
-          vf,
-          '-c:v',
-          'libx264',
-          '-preset',
-          resCfg.preset,
-          '-crf',
-          resCfg.crf,
-          '-tune',
-          'stillimage',
-          '-pix_fmt',
-          'yuv420p',
-          '-c:a',
-          'aac',
-          '-b:a',
-          '192k',
-          '-movflags',
-          '+faststart',
-          '-shortest',
-          outputPath,
-        ],
+      await renderSlideSegmentMp4({
+        project: readyProject,
+        slide: readySlide,
+        imagePath,
+        normWav,
         duration,
-        (ratio) => {
+        settings,
+        resCfg,
+        outputPath,
+        onProgress: (ratio) => {
           updateJob(jobId, {
             progress: Math.round(25 + ratio * 73),
             message: `Đang mã hóa MP4 Slide ${slide.index} (${Math.round(ratio * 100)}%)...`,
           });
-        }
-      );
+        },
+      });
 
       updateJob(jobId, {
         status: 'completed',
@@ -340,7 +570,179 @@ export function startFullVideoExport(
       const outputPath = resolveSafePath(exportsDir, outputFile);
       const scaleFilter = `scale=${resCfg.width}:${resCfg.height}:force_original_aspect_ratio=decrease,pad=${resCfg.width}:${resCfg.height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p`;
 
-      if (slides.length === 1 || settings.transition === 'none') {
+      const motionPreset: MotionPreset = settings.motionPreset || 'smooth';
+      const readyProject = motionPreset !== 'none' ? await ensureProjectScenes(project) : project;
+      const readySlides = readyProject.slides;
+
+      if (motionPreset !== 'none') {
+        // Render slides in parallel on real OS worker_threads (capped at 3 to avoid RAM spikes)
+        const concurrency = Math.min(3, Math.max(1, Math.floor(os.cpus().length / 2)));
+        const segmentPaths: string[] = new Array(readySlides.length);
+        const slideRatios: number[] = new Array(readySlides.length).fill(0);
+        let completedCount = 0;
+        let nextIndex = 0;
+        const isIntermediate = readySlides.length > 1 && settings.transition !== 'none';
+
+        const reportParallelProgress = () => {
+          const sum = slideRatios.reduce((acc, v) => acc + v, 0);
+          const avg = sum / Math.max(1, readySlides.length);
+          updateJob(jobId, {
+            progress: Math.round(22 + avg * 60),
+            message: `Đang render hoạt ảnh song song (${completedCount}/${readySlides.length} slide xong · ${settings.resolution})...`,
+          });
+        };
+
+        reportParallelProgress();
+
+        const worker = async () => {
+          while (true) {
+            const i = nextIndex++;
+            if (i >= readySlides.length) break;
+            const slide = readySlides[i];
+            const imgPath = resolveSafePath(slidesDir, slide.imageFile);
+            if (!fs.existsSync(imgPath)) {
+              throw new Error(`Không tìm thấy ảnh của Slide ${slide.index}.`);
+            }
+            const segPath = path.resolve(tmpDir, `seg_${padSlideNumber(i + 1)}.mp4`);
+            await renderSlideSegmentMp4({
+              project: readyProject,
+              slide,
+              imagePath: imgPath,
+              normWav: normAudioFiles[i],
+              duration: durations[i],
+              settings,
+              resCfg,
+              outputPath: segPath,
+              isIntermediate,
+              onProgress: (ratio) => {
+                slideRatios[i] = ratio;
+                reportParallelProgress();
+              },
+            });
+            segmentPaths[i] = segPath;
+            slideRatios[i] = 1;
+            completedCount++;
+            reportParallelProgress();
+          }
+        };
+
+        await Promise.all(
+          Array.from({ length: Math.min(concurrency, readySlides.length) }, () => worker())
+        );
+
+        if (segmentPaths.length === 1) {
+          fs.copyFileSync(segmentPaths[0], outputPath);
+        } else if (settings.transition === 'none') {
+          updateJob(jobId, { progress: 86, message: 'Đang ghép nối các đoạn video hoạt ảnh...' });
+          const listPath = path.resolve(tmpDir, 'concat.txt');
+          const listContent = segmentPaths
+            .map((p) => `file '${p.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`)
+            .join('\n');
+          fs.writeFileSync(listPath, listContent, 'utf8');
+
+          await runFfmpegWithProgress(
+            [
+              '-f',
+              'concat',
+              '-safe',
+              '0',
+              '-i',
+              listPath,
+              '-c',
+              'copy',
+              '-movflags',
+              '+faststart',
+              outputPath,
+            ],
+            totalExpectedDuration,
+            (ratio) => {
+              updateJob(jobId, {
+                progress: Math.round(86 + ratio * 13),
+                message: 'Đang hoàn tất tệp MP4...',
+              });
+            }
+          );
+        } else {
+          // Chain xfade + acrossfade transitions across the animated MP4 segments
+          const xfadeType = XFADE_MAP[settings.transition] || 'fade';
+          const inputArgs: string[] = [];
+          const filterLines: string[] = [];
+
+          for (let i = 0; i < segmentPaths.length; i++) {
+            inputArgs.push('-i', segmentPaths[i]);
+            filterLines.push(`[${i}:v]settb=AVTB,setpts=PTS-STARTPTS[v${i}]`);
+            filterLines.push(`[${i}:a]asetpts=PTS-STARTPTS[a${i}]`);
+          }
+
+          let currentV = 'v0';
+          let currentA = 'a0';
+          let timelineLength = durations[0];
+
+          for (let i = 1; i < segmentPaths.length; i++) {
+            const overlap = Math.min(
+              Math.max(0.2, settings.transitionDuration),
+              durations[i - 1] * 0.35,
+              durations[i] * 0.35
+            );
+            const offset = Math.max(0, timelineLength - overlap);
+            const nextV = i === segmentPaths.length - 1 ? 'vout' : `vt${i}`;
+            const nextA = i === segmentPaths.length - 1 ? 'aout' : `at${i}`;
+
+            filterLines.push(
+              `[${currentV}][v${i}]xfade=transition=${xfadeType}:duration=${overlap.toFixed(3)}:offset=${offset.toFixed(3)}[${nextV}]`
+            );
+            filterLines.push(
+              `[${currentA}][a${i}]acrossfade=d=${overlap.toFixed(3)}:c1=tri:c2=tri[${nextA}]`
+            );
+
+            currentV = nextV;
+            currentA = nextA;
+            timelineLength = offset + durations[i];
+          }
+
+          const filterScriptPath = path.resolve(tmpDir, 'filtergraph_anim.txt');
+          fs.writeFileSync(filterScriptPath, filterLines.join(';\n'), 'utf8');
+
+          updateJob(jobId, {
+            progress: 84,
+            message: 'Đang ghép hiệu ứng chuyển cảnh giữa các slide...',
+          });
+
+          await runFfmpegWithProgress(
+            [
+              ...inputArgs,
+              '-filter_complex_script',
+              filterScriptPath,
+              '-map',
+              '[vout]',
+              '-map',
+              '[aout]',
+              '-c:v',
+              'libx264',
+              '-preset',
+              resCfg.preset,
+              '-crf',
+              resCfg.crf,
+              '-pix_fmt',
+              'yuv420p',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '192k',
+              '-movflags',
+              '+faststart',
+              outputPath,
+            ],
+            timelineLength,
+            (ratio) => {
+              updateJob(jobId, {
+                progress: Math.round(84 + ratio * 15),
+                message: `Đang hoàn tất video MP4 (${Math.round(ratio * 100)}%)...`,
+              });
+            }
+          );
+        }
+      } else if (slides.length === 1 || settings.transition === 'none') {
         // Build crisp per-slide segments and concatenate cleanly (handles arbitrarily large decks without OOM)
         const segmentPaths: string[] = [];
         for (let i = 0; i < slides.length; i++) {
@@ -403,7 +805,7 @@ export function startFullVideoExport(
           updateJob(jobId, { progress: 92, message: 'Đang ghép nối toàn bộ các đoạn video...' });
           const listPath = path.resolve(tmpDir, 'concat.txt');
           const listContent = segmentPaths
-            .map((p) => `file '${p.replace(/'/g, "'\\''")}'`)
+            .map((p) => `file '${p.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`)
             .join('\n');
           fs.writeFileSync(listPath, listContent, 'utf8');
 

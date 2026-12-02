@@ -8,11 +8,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  MOTION_PRESET_OPTIONS,
   formatTimecode,
   getTimelineTotalDuration,
   type ExportJobStatus,
   type ProjectData,
-  type TransitionType,
   type VideoResolution,
   type VideoSettings,
 } from '../types/project';
@@ -96,10 +96,10 @@ export function ExportModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div className="w-full max-w-xl rounded-xl border border-slate-200 dark:border-[#243044] bg-white dark:bg-[#121824] shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-[#243044] bg-white dark:bg-[#121824] shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-[#243044] flex items-center justify-between gap-4">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-[#243044] flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-2.5">
             <Film className="w-4 h-4 text-blue-500" />
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
@@ -117,7 +117,7 @@ export function ExportModal({
           </button>
         </div>
 
-        <div className="p-5 space-y-5">
+        <div className="p-5 space-y-5 overflow-y-auto flex-1 min-h-0">
           {/* Summary line */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-200 dark:border-[#243044] text-xs text-slate-600 dark:text-slate-300 font-mono-tabular">
             <span>
@@ -170,112 +170,19 @@ export function ExportModal({
               </div>
             </div>
 
-            {/* Transition */}
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Hiệu ứng chuyển cảnh
-              </label>
-              <select
-                disabled={isExporting}
-                value={settings.transition}
-                onChange={(e) => updateField('transition', e.target.value as TransitionType)}
-                className="w-full rounded-md border border-slate-200 dark:border-[#2B384F] bg-slate-50 dark:bg-[#0B0F17] px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500"
-              >
-                <option value="none">None (Không hiệu ứng)</option>
-                <option value="fade">Fade (Mờ dần)</option>
-                <option value="slide">Slide (Trượt ngang)</option>
-                <option value="dissolve">Dissolve (Hòa tan)</option>
-              </select>
-            </div>
-
-            {/* Transition Duration */}
-            <div className="space-y-1.5">
-              <div className="flex justify-between text-xs">
-                <span className="font-medium text-slate-700 dark:text-slate-300">
-                  Thời gian chuyển cảnh
-                </span>
-                <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
-                  {settings.transitionDuration.toFixed(1)}s
-                </span>
-              </div>
-              <input
-                type="range"
-                disabled={isExporting || settings.transition === 'none'}
-                min={0.2}
-                max={1.5}
-                step={0.1}
-                value={settings.transitionDuration}
-                onChange={(e) =>
-                  updateField('transitionDuration', parseFloat(e.target.value))
-                }
-                className="w-full h-1.5 accent-blue-600 cursor-pointer mt-2"
-              />
-            </div>
-
-            {/* Pre-delay */}
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Thời gian chờ trước mỗi slide (giây)
-              </label>
-              <input
-                type="number"
-                disabled={isExporting}
-                min={0}
-                max={5}
-                step={0.1}
-                value={settings.preDelay}
-                onChange={(e) =>
-                  updateField(
-                    'preDelay',
-                    Math.min(5, Math.max(0, parseFloat(e.target.value) || 0))
-                  )
-                }
-                className="w-full rounded-md border border-slate-200 dark:border-[#2B384F] bg-slate-50 dark:bg-[#0B0F17] px-3 py-1.5 text-xs font-mono-tabular text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500"
-              />
-            </div>
-
-            {/* Post-delay */}
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Thời gian chờ sau mỗi slide (giây)
-              </label>
-              <input
-                type="number"
-                disabled={isExporting}
-                min={0}
-                max={5}
-                step={0.1}
-                value={settings.postDelay}
-                onChange={(e) =>
-                  updateField(
-                    'postDelay',
-                    Math.min(5, Math.max(0, parseFloat(e.target.value) || 0))
-                  )
-                }
-                className="w-full rounded-md border border-slate-200 dark:border-[#2B384F] bg-slate-50 dark:bg-[#0B0F17] px-3 py-1.5 text-xs font-mono-tabular text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500"
-              />
-            </div>
-
-            {/* Silent slide default duration */}
-            <div className="sm:col-span-2 space-y-1.5">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Thời lượng mặc định cho slide không có audio (giây)
-              </label>
-              <input
-                type="number"
-                disabled={isExporting}
-                min={1}
-                max={30}
-                step={0.5}
-                value={settings.silentSlideDuration}
-                onChange={(e) =>
-                  updateField(
-                    'silentSlideDuration',
-                    Math.min(30, Math.max(1, parseFloat(e.target.value) || 4))
-                  )
-                }
-                className="w-full rounded-md border border-slate-200 dark:border-[#2B384F] bg-slate-50 dark:bg-[#0B0F17] px-3 py-1.5 text-xs font-mono-tabular text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500"
-              />
+            {/* Read-only summary of current studio motion/transition settings */}
+            <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-[#243044] bg-slate-50/70 dark:bg-[#0B0F17] text-[11px] text-slate-500 dark:text-slate-400">
+              <span>
+                Hoạt ảnh:{' '}
+                <strong className="text-slate-700 dark:text-slate-200">
+                  {MOTION_PRESET_OPTIONS.find((m) => m.id === (settings.motionPreset || 'smooth'))?.label}
+                </strong>
+                {' · '}Chuyển cảnh:{' '}
+                <strong className="text-slate-700 dark:text-slate-200 capitalize">
+                  {settings.transition}
+                </strong>
+              </span>
+              <span>Đóng popup để chỉnh &amp; xem trước trên Timeline</span>
             </div>
           </div>
 
@@ -364,7 +271,7 @@ export function ExportModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-[#243044] bg-slate-50/70 dark:bg-[#0E1420] flex items-center justify-end gap-2.5">
+        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-[#243044] bg-slate-50/70 dark:bg-[#0E1420] flex items-center justify-end gap-2.5 shrink-0">
           <button
             type="button"
             onClick={onClose}

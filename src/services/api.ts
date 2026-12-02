@@ -1,8 +1,10 @@
 import type {
   ExportJobStatus,
+  MotionPreset,
   ProjectData,
   ProjectSummary,
   SlideItem,
+  SlideScene,
   VideoSettings,
   VoiceConfig,
 } from '../types/project';
@@ -29,7 +31,7 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
 
 export async function fetchHealth(): Promise<{
   ok: boolean;
-  capabilities: { libreOffice: boolean; ghostscript: boolean; ffmpeg: boolean };
+  capabilities: { powerPoint?: boolean; libreOffice: boolean; ghostscript: boolean; ffmpeg: boolean };
 }> {
   const res = await fetch('/api/health');
   return parseJsonResponse(res);
@@ -297,6 +299,17 @@ export function getSlideImageUrl(projectId: string, slide: SlideItem): string {
   )}?v=${slide.imageUpdatedAt}`;
 }
 
+export function getSlideAssetUrl(
+  projectId: string,
+  fileName: string,
+  version?: number
+): string {
+  const base = `/api/projects/${encodeURIComponent(projectId)}/files/slides/${encodeURIComponent(
+    fileName
+  )}`;
+  return version ? `${base}?v=${version}` : base;
+}
+
 export function getSlideAudioUrl(
   projectId: string,
   slide: SlideItem,
@@ -326,4 +339,42 @@ export function getExportVideoUrl(
     fileName
   )}`;
   return download ? `${base}?download=1` : base;
+}
+
+export async function getSlideSceneApi(
+  projectId: string,
+  slideIndex: number
+): Promise<SlideScene | null> {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/slides/${slideIndex}/scene`
+  );
+  if (!res.ok) return null;
+  const data = await parseJsonResponse<{ scene: SlideScene | null }>(res);
+  return data.scene;
+}
+
+export async function choreographSlideApi(
+  projectId: string,
+  slideIndex: number
+): Promise<{ project: ProjectData; scene: SlideScene | null; usedAi: boolean; warning?: string }> {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/slides/${slideIndex}/choreograph`,
+    { method: 'POST' }
+  );
+  return parseJsonResponse(res);
+}
+
+export async function choreographAllSlidesApi(
+  projectId: string,
+  payload: { mode: 'ai' | 'preset'; preset?: MotionPreset }
+): Promise<{ project: ProjectData; usedAi: boolean; aiCount?: number }> {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/choreograph-all`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseJsonResponse(res);
 }

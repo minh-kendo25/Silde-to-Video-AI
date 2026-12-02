@@ -2,7 +2,6 @@ import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { promisify } from 'util';
-import { GoogleGenAI } from '@google/genai';
 import JSZip from 'jszip';
 import {
   LANGUAGE_OPTIONS,
@@ -12,35 +11,16 @@ import {
   type SlideItem,
   type VoiceConfig,
 } from '../src/types/project.ts';
+import {
+  createGeminiClient,
+  getGeminiKeyCount,
+  markGeminiKeyCooldown,
+  pickNextGeminiKey,
+} from './geminiKeys.ts';
+import { getFfmpegBin } from './ffmpegBin.ts';
 import { getAudioDir, resolveSafePath } from './storage.ts';
 
 const execFileAsync = promisify(execFile);
-
-let cachedAi: GoogleGenAI | null = null;
-let cachedApiKey: string | undefined;
-
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error(
-      'Chưa cấu hình GEMINI_API_KEY ở môi trường server. Vui lòng kiểm tra mục Settings > Secrets.'
-    );
-  }
-  if (!cachedAi || cachedApiKey !== apiKey) {
-    cachedApiKey = apiKey;
-    cachedAi = new GoogleGenAI({
-      apiKey,
-      apiVersion: 'v1beta',
-      httpOptions: {
-        apiVersion: 'v1beta',
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-  }
-  return cachedAi;
-}
 
 /**
  * Ensures the returned audio buffer is a valid RIFF WAV file.
@@ -178,7 +158,7 @@ function buildAtempoChain(speed: number): string {
 
 async function applySpeedWithFfmpeg(inputWavPath: string, outputWavPath: string, speed: number): Promise<void> {
   await execFileAsync(
-    'ffmpeg',
+    getFfmpegBin(),
     [
       '-y',
       '-i',
@@ -197,20 +177,50 @@ async function applySpeedWithFfmpeg(inputWavPath: string, outputWavPath: string,
   );
 }
 
-function classifyGeminiError(err: unknown): { message: string; retryable: boolean } {
+function extractRetryDelayMs(raw: string): number | null {
+  // Matches Gemini hints like "Please retry in 22.4s" or `"retryDelay":"25s"`
+  const secMatch =
+    raw.match(/retry in\s+(\d+(?:\.\d+)?)\s*s/i) ||
+    raw.match(/retryDelay["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)s/i);
+  if (secMatch) {
+    const secs = Number(secMatch[1]);
+    if (Number.isFinite(secs) && secs > 0) {
+      return Math.min(65000, Math.ceil((secs + 1.5) * 1000));
+    }
+  }
+  return null;
+}
+
+function classifyGeminiError(err: unknown): {
+  message: string;
+  retryable: boolean;
+  isRateLimit?: boolean;
+  retryAfterMs?: number | null;
+} {
   const raw = err instanceof Error ? err.message : String(err);
   if (/403|PERMISSION_DENIED|API_KEY_INVALID|API key not valid/i.test(raw)) {
     return {
       message:
-        'Khóa API Gemini không hợp lệ hoặc bị từ chối quyền. Vui lòng kiểm tra GEMINI_API_KEY trong Settings > Secrets.',
+        'Khóa API Gemini không hợp lệ hoặc bị từ chối quyền. Vui lòng kiểm tra GEMINI_API_KEY trong file .env.',
       retryable: false,
     };
   }
   if (/429|RESOURCE_EXHAUSTED|quota/i.test(raw)) {
+    const isDaily = /PerDay|daily|RPD/i.test(raw);
+    if (isDaily) {
+      return {
+        message:
+          'API Key đã hết hạn mức gọi Gemini TTS trong ngày (Daily Quota). Vui lòng đợi qua ngày mới hoặc nâng cấp billing cho API Key.',
+        retryable: false,
+        isRateLimit: true,
+      };
+    }
     return {
       message:
-        'Vượt hạn mức gọi API Gemini TTS (429). Hệ thống sẽ tự thử lại hoặc bạn có thể tiếp tục tạo các slide còn thiếu sau giây lát.',
+        'Vượt hạn mức gọi API Gemini TTS theo phút (429). Hệ thống đã tự thử lại nhiều lần nhưng vẫn bị giới hạn — vui lòng đợi khoảng 30–60 giây rồi bấm tiếp tục.',
       retryable: true,
+      isRateLimit: true,
+      retryAfterMs: extractRetryDelayMs(raw),
     };
   }
   if (/500|502|503|504|ECONNRESET|ETIMEDOUT|timeout|network/i.test(raw)) {
@@ -237,15 +247,39 @@ export async function generateSlideAudio(params: {
     throw new Error('Slide này chưa có nội dung Speaker Notes để tạo giọng đọc.');
   }
 
-  const ai = getGeminiClient();
-  const styleDirective = buildStyleDirective(voice);
+  const totalKeys = getGeminiKeyCount();
+  if (totalKeys === 0) {
+    throw new Error(
+      'Chưa cấu hình GEMINI_API_KEY (hoặc GEMINI_API_KEYS) trong file .env.'
+    );
+  }
 
-  const maxAttempts = 3;
+  const styleDirective = buildStyleDirective(voice);
+  // Allow enough attempts to rotate through all configured keys + retries
+  const maxAttempts = Math.max(5, totalKeys * 2 + 2);
   let lastError: Error | null = null;
   let base64Audio: string | undefined;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const picked = pickNextGeminiKey();
+    if (!picked) {
+      throw lastError || new Error('Tất cả API Key Gemini cấu hình đều không hợp lệ hoặc đã bị khóa.');
+    }
+
+    const { slot } = picked;
+    const now = Date.now();
+    if (slot.cooldownUntil > now) {
+      const waitCooldown = Math.min(60000, slot.cooldownUntil - now);
+      if (waitCooldown > 500) {
+        console.warn(
+          `[TTS] Tất cả ${totalKeys} key đang tạm nghỉ — chờ ${Math.round(waitCooldown / 1000)}s để thử lại Key #${slot.index}...`
+        );
+        await new Promise((r) => setTimeout(r, waitCooldown));
+      }
+    }
+
     try {
+      const ai = createGeminiClient(slot.key, true);
       const response = await ai.models.generateContent({
         model: 'gemini-3.8-flash-lite-tts',
         contents: [
@@ -280,12 +314,38 @@ export async function generateSlideAudio(params: {
       base64Audio = inlineData.data;
       break;
     } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
       const classified = classifyGeminiError(err);
       lastError = new Error(classified.message);
-      if (!classified.retryable || attempt === maxAttempts) {
+
+      const isInvalidKey = /403|PERMISSION_DENIED|API_KEY_INVALID|API key not valid/i.test(raw);
+      const isDailyQuota = /PerDay|daily|RPD/i.test(raw);
+
+      if (isInvalidKey || classified.isRateLimit) {
+        markGeminiKeyCooldown(slot, {
+          isInvalid: isInvalidKey,
+          isDaily: isDailyQuota,
+          retryAfterMs: classified.retryAfterMs,
+        });
+
+        // If another healthy key is available right now, immediately jump to it!
+        const nextCheck = pickNextGeminiKey();
+        if (nextCheck && nextCheck.slot.cooldownUntil <= Date.now() && attempt < maxAttempts) {
+          continue;
+        }
+      }
+
+      if ((!classified.retryable && !isInvalidKey && !isDailyQuota) || attempt === maxAttempts) {
         throw lastError;
       }
-      await new Promise((r) => setTimeout(r, 1200 * Math.pow(2, attempt - 1)));
+
+      const waitMs = classified.isRateLimit
+        ? classified.retryAfterMs ?? Math.min(45000, 5000 * Math.pow(2, Math.min(attempt - 1, 3)))
+        : 1500 * Math.pow(2, Math.min(attempt - 1, 3));
+      console.warn(
+        `Gemini TTS attempt ${attempt}/${maxAttempts} failed (Key #${slot.index}) for slide ${slideIndex} — retrying in ${Math.round(waitMs / 1000)}s...`
+      );
+      await new Promise((r) => setTimeout(r, waitMs));
     }
   }
 

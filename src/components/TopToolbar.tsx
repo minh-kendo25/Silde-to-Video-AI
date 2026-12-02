@@ -170,7 +170,7 @@ export function TopToolbar({
       </div>
 
       {/* Center / Right: Primary Studio Actions */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+      <div className="flex items-center gap-2 shrink-0">
         <button
           type="button"
           onClick={onOpenImport}
