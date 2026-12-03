@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import type { ProjectData, ProjectSummary } from '../src/types/project.ts';
 
-export const DATA_ROOT = path.resolve(process.cwd(), 'data');
+export const DATA_ROOT = path.resolve(process.env.S2V_DATA_DIR || path.join(process.cwd(), 'data'));
 export const PROJECTS_ROOT = path.resolve(DATA_ROOT, 'projects');
 export const UPLOADS_ROOT = path.resolve(DATA_ROOT, 'uploads');
 

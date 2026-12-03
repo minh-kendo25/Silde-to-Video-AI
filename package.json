@@ -1,7 +1,7 @@
 {
-  "name": "react-example",
+  "name": "slide-to-video-ai",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -10,9 +10,13 @@
     "preview": "vite preview",
     "clean": "node -e \"import('fs').then(fs=>{fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('server.js',{force:true});})\"",
     "lint": "tsc --noEmit",
-    "test": "node --import tsx --test --test-concurrency=1 tests/rendering.test.ts tests/pptxText.test.ts tests/slideVideo.test.ts tests/slideTiming.test.ts tests/audioTracks.test.ts tests/aiSettings.test.ts tests/timelinePointer.test.ts",
+    "test": "node --import tsx --test --test-concurrency=1 tests/rendering.test.ts tests/pptxText.test.ts tests/slideVideo.test.ts tests/slideTiming.test.ts tests/audioTracks.test.ts tests/aiSettings.test.ts tests/timelinePointer.test.ts tests/storageRoot.test.ts",
     "test:native": "node --import tsx --test tests/nativeTextLayout.test.ts",
-    "share": "node scripts/package-share.mjs"
+    "share": "node scripts/package-share.mjs",
+    "desktop:prepare": "node node_modules/electron/install.js && npm run build && node scripts/build-desktop.mjs",
+    "desktop": "npm run desktop:prepare && electron .",
+    "desktop:pack": "npm run desktop:prepare && electron-builder --config electron-builder.cjs --win --x64 --dir",
+    "desktop:dist": "npm run desktop:prepare && electron-builder --config electron-builder.cjs --win --x64 --publish never"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
@@ -38,9 +42,14 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.27.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"
-  }
+  },
+  "description": "PowerPoint to video editor with AI narration and independent audio timeline",
+  "author": "minh-kendo25",
+  "main": "desktop/main.cjs"
 }

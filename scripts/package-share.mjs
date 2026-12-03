@@ -17,7 +17,7 @@ function include(relative) {
   if (/(^|\/)(data|node_modules|dist|\.git)(\/|$)/.test(normalized) || /(^|\/)\.env(?!\.example$)/.test(normalized)) throw new Error('Private path rejected.');
   bundle.file(normalized, fs.readFileSync(absolute));
 }
-for (const file of ['src', 'server', 'scripts', 'tests', 'docs', 'public', 'package.json', 'package-lock.json', 'index.html', 'tsconfig.json', 'vite.config.ts', 'metadata.json', 'server.ts', 'README.md', 'START-WINDOWS.cmd', '.gitignore']) include(file);
+for (const file of ['src', 'server', 'scripts', 'tests', 'docs', 'public', 'desktop', 'electron-builder.cjs', 'package.json', 'package-lock.json', 'index.html', 'tsconfig.json', 'vite.config.ts', 'metadata.json', 'server.ts', 'README.md', 'START-WINDOWS.cmd', '.gitignore']) include(file);
 bundle.file('.env.example', '# Optional. Prefer the API key screen in the app.\nPORT=3000\nHOST=127.0.0.1\nGEMINI_API_KEY=\n');
 fs.mkdirSync(path.dirname(output), { recursive: true });
 fs.writeFileSync(output, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } }));

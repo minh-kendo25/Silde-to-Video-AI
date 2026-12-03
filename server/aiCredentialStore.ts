@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { DATA_ROOT } from './storage.ts';
 
 export function normalizeApiKey(value: unknown): string {
   if (typeof value !== 'string') throw new Error('Vui lòng nhập API key.');
@@ -39,7 +40,7 @@ export class AiCredentialStore {
     this.write(keys.filter(k => keyId(k) !== id));
   }
 }
-export const aiCredentialStore = new AiCredentialStore(path.resolve('data/settings/ai-credentials.json'));
+export const aiCredentialStore = new AiCredentialStore(path.join(DATA_ROOT, 'settings', 'ai-credentials.json'));
 export function maskedKeySummary(keys: string[]) {
   return keys.map(k => ({ id: keyId(k), suffix: k.slice(-4) }));
 }

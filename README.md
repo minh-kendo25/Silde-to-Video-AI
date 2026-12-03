@@ -12,6 +12,10 @@ Chỉnh slide, thêm video demo, căn voice trên timeline và xuất MP4 ngay t
 
 [Cài đặt](#cài-đặt) · [API key](#kết-nối-gemini-api-key) · [Cách sử dụng](#cách-sử-dụng) · [Xử lý lỗi](#xử-lý-lỗi-thường-gặp) · [English](#english-quick-start)
 
+### [⬇ Tải bộ cài Windows (.exe)](https://github.com/minh-kendo25/Silde-to-Video-AI/releases/download/v1.0.0/Slide-to-Video-AI-Setup-1.0.0-x64.exe)
+
+**Windows 10/11 x64 · Cài và mở dùng · Không cần Node.js**
+
 </div>
 
 ## Giao diện
@@ -30,6 +34,19 @@ Chỉnh slide, thêm video demo, căn voice trên timeline và xuất MP4 ngay t
 | **Timeline** | Kéo vạch thời gian để tua, đổi độ dài slide, di chuyển/cắt voice, zoom và tự cuộn khi kéo sát mép. |
 
 ## Cài đặt
+
+### Windows: bộ cài EXE
+
+Tải **[Slide-to-Video-AI-Setup-1.0.0-x64.exe](https://github.com/minh-kendo25/Silde-to-Video-AI/releases/download/v1.0.0/Slide-to-Video-AI-Setup-1.0.0-x64.exe)**, nhấp đúp để cài, rồi mở **Slide to Video AI** trên Desktop hoặc Start Menu.
+
+- Không cần cài Node.js, npm hoặc FFmpeg; không phải giữ cửa sổ terminal mở.
+- Nhấn **API key** trong tool để nhập key của riêng bạn. Bộ cài không chứa key, slide hay video của người phát triển.
+- Dự án và key lưu tại **`%APPDATA%/slide-to-video-ai/data`**. Sao lưu thư mục này trước khi chuyển máy; không gửi nó cho người khác vì có thông tin riêng.
+- Bản desktop có kho dữ liệu riêng với bản chạy mã nguồn. Để chuyển dữ liệu cũ, đóng cả hai bản rồi sao chép thư mục `data` cũ vào vị trí trên; chỉ thực hiện khi kho đích trống hoặc đã được sao lưu.
+- Vẫn cần mạng khi gọi AI. Khuyến nghị cài PowerPoint và các font của bài để kết xuất sát bản gốc.
+- Bộ cài hiện chưa có chứng thư ký mã. Windows có thể hiện cảnh báo nhà phát hành chưa xác định; kiểm tra nguồn tải trước khi chạy.
+
+### Chạy từ mã nguồn
 
 ### 1. Chuẩn bị máy
 
@@ -208,7 +225,12 @@ npm test            # Test render, media, audio, timeline và cấu hình key
 npm run test:native # Tùy chọn: kiểm tra PowerPoint thật trên Windows
 npm run build       # Build frontend
 npm run share       # Tạo gói ZIP không có dữ liệu cá nhân
+npm run desktop     # Mở bản desktop để phát triển
+npm run desktop:pack # Tạo thư mục Windows app để kiểm tra
+npm run desktop:dist # Tạo bộ cài Windows EXE (chạy trên Windows x64)
 ```
+
+Bộ cài được ghi vào `Downloads/Slide-to-Video-AI-Windows`. Electron và FFmpeg được đóng kèm; `data`, `.env` và dự án cá nhân bị loại khỏi bộ cài. Dữ liệu desktop nằm trong thư mục AppData của người sử dụng, tách khỏi thư mục cài đặt.
 
 ```text
 src/components/      Các khu công cụ, preview và timeline
@@ -216,6 +238,7 @@ src/hooks/           Chỉnh chữ trực tiếp và thao tác kéo timeline
 src/utils/           Chuyển động, bố cục chữ và tọa độ timeline
 src/services/api.ts  API client
 server/             Import PPTX, voice, render, export và cấu hình key
+desktop/            Cửa sổ desktop và vòng đời máy chủ cục bộ
 scripts/            Đóng gói chia sẻ
 tests/              Các ca kiểm tra tự động
 docs/images/        Ảnh minh họa README
