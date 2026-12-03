@@ -1,0 +1,50 @@
+name: Báo lỗi / Bug report
+description: Gửi lỗi khi nhập slide, tạo voice, chỉnh timeline hoặc xuất video.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Có thể viết bằng tiếng Việt hoặc English.
+        Không gửi API key, thư mục settings hoặc slide chứa thông tin riêng.
+        Please remove private data from any files or screenshots you attach.
+  - type: input
+    id: environment
+    attributes:
+      label: Máy và phiên bản / Environment
+      placeholder: "Windows 11, bộ cài v1.0.0 / source + Chrome…"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Bạn gặp lỗi ở đâu? / Affected area
+      options:
+        - Cài đặt / Installation
+        - Nhập slide hoặc bố cục / Import or layout
+        - API key hoặc tạo voice / API key or narration
+        - Chỉnh slide hoặc timeline / Editor or timeline
+        - Xuất video / Export
+        - Khác / Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Các bước để gặp lỗi / Steps to reproduce
+      placeholder: "1. Mở… / Open…\n2. Chọn… / Select…\n3. Lỗi xuất hiện… / The error occurs…"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Kết quả mong đợi / Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Kết quả thực tế / Actual result
+      description: Có thể thêm ảnh hoặc thông báo lỗi đã bỏ thông tin riêng. / Sanitized screenshots or error messages are welcome.
+    validations:
+      required: true

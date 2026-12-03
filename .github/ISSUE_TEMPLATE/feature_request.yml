@@ -1,0 +1,26 @@
+name: Góp ý tính năng / Feature request
+description: Kể về loại video bạn đang làm và thao tác muốn cải thiện.
+title: "[Idea]: "
+body:
+  - type: markdown
+    attributes:
+      value: Có thể viết bằng tiếng Việt hoặc English. / Tell us about your workflow in either language.
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Bạn đang làm video gì? / Your use case
+      placeholder: "Video báo cáo đồ án, bài giảng, hướng dẫn sản phẩm… / Project report, lesson, product walkthrough…"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Bước nào còn khó hoặc tốn thời gian? / What is difficult today?
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Bạn muốn tool hỗ trợ thế nào? / Suggested improvement
+    validations:
+      required: true
