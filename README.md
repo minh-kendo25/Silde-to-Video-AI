@@ -1,162 +1,239 @@
 <div align="center">
 
-# 🎬 Slide to Video AI
+![Slide to Video AI](docs/images/cover.svg)
 
-**Chuyển đổi bài thuyết trình PowerPoint (`.pptx`) kèm Speaker Notes thành video thuyết trình MP4 hoàn chỉnh với giọng đọc AI tự nhiên**  
-*Convert PowerPoint (`.pptx`) presentations with Speaker Notes into polished MP4 videos with natural AI voiceovers*
+**Biến PowerPoint thành video thuyết trình với giọng đọc AI.**<br>
+Chỉnh slide, thêm video demo, căn voice trên timeline và xuất MP4 ngay trong trình duyệt.
 
-[Tiếng Việt](#-tiếng-việt) • [English](#-english)
+![Node.js](https://img.shields.io/badge/Node.js-22.12%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white)
+![React](https://img.shields.io/badge/React-TypeScript-149ECA?style=flat-square&logo=react&logoColor=white)
+![Gemini](https://img.shields.io/badge/Voice-Gemini_TTS-8E75B2?style=flat-square&logo=googlegemini&logoColor=white)
+![Export](https://img.shields.io/badge/Export-MP4_%2F_WAV-08A6B2?style=flat-square)
+
+[Cài đặt](#cài-đặt) · [API key](#kết-nối-gemini-api-key) · [Cách sử dụng](#cách-sử-dụng) · [Xử lý lỗi](#xử-lý-lỗi-thường-gặp) · [English](#english-quick-start)
 
 </div>
 
----
+## Giao diện
 
-## 🇻🇳 Tiếng Việt
+![Editor với các khu công cụ riêng và timeline slide, video, voice](docs/images/editor.png)
 
-### 📖 Giới thiệu
-**Slide to Video AI** là ứng dụng web full-stack giúp chuyển đổi tệp PowerPoint (`.pptx`) cùng phần **Speaker Notes** thành video thuyết trình MP4 hoàn chỉnh. Ứng dụng tự động tách slide, chuyển đổi Speaker Notes thành giọng đọc tự nhiên qua **Google Gemini TTS**, cho phép chỉnh sửa trực quan trên Timeline/Inspector và xuất video bằng **FFmpeg**.
+*Ví dụ một dự án FAMS trong editor. Dữ liệu bài thuyết trình được lưu cục bộ trên máy sử dụng.*
 
-### ✨ Tính năng chính
-- **Nhập `.pptx` dung lượng lớn:** Hỗ trợ upload theo chunk (lên tới 200MB), tự động trích xuất từng slide và Speaker Notes.
-- **Kết xuất slide linh hoạt:** Tự động dùng **LibreOffice + Ghostscript** để render chất lượng cao khi máy có sẵn, hoặc tự động fallback sang engine **SVG + `@resvg/resvg-js`** mà không cần cài thêm phần mềm.
-- **Giọng đọc AI (Google Gemini TTS):** Tạo file âm thanh `.wav` cho từng slide hoặc toàn bộ bài thuyết trình, tùy chỉnh giọng đọc, ngôn ngữ, phong cách, tốc độ, khoảng nghỉ và tải về gói `.zip` audio.
-- **Trình biên tập trực quan:** Xem trước slide, chỉnh sửa Speaker Notes, cấu hình giọng đọc riêng cho từng slide, quản lý Timeline và danh sách dự án cục bộ.
-- **Xuất video MP4 (720p / 1080p / 4K):** Hỗ trợ xuất từng slide hoặc toàn bộ bài thuyết trình với hiệu ứng chuyển cảnh (`none`, `fade`, `slide`, `dissolve`) qua **FFmpeg** và theo dõi tiến trình theo thời gian thực.
+| Khu làm việc | Bạn có thể làm gì? |
+| --- | --- |
+| **Slide** | Chọn slide, đặt thời lượng trình bày, xuất riêng một slide. |
+| **Media** | Thêm video demo, thay ảnh slide hoặc đồng bộ ảnh từ PDF. |
+| **Voice** | Sửa Speaker Notes, chọn giọng đọc, tạo audio từng slide hoặc hàng loạt, tải WAV/ZIP. |
+| **Chữ** | Chỉnh textbox trên canvas: nội dung, font, cỡ, màu, căn lề, vị trí và kích thước. |
+| **Hiệu ứng** | Chọn chuyển động hoặc dùng AI hỗ trợ biên đạo slide. |
+| **Timeline** | Kéo vạch thời gian để tua, đổi độ dài slide, di chuyển/cắt voice, zoom và tự cuộn khi kéo sát mép. |
 
-### 🛠️ Công nghệ sử dụng
-- **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide Icons, Motion
-- **Backend:** Node.js, Express, `tsx`, Multer
-- **AI / TTS:** Google Gemini API (`@google/genai`)
-- **Xử lý PPTX & Media:** JSZip, `fast-xml-parser`, `@resvg/resvg-js`, FFmpeg *(bắt buộc để xuất MP4)*, LibreOffice + Ghostscript *(tùy chọn)*
+## Cài đặt
 
-### 🚀 Cài đặt & Sử dụng
+### 1. Chuẩn bị máy
 
-#### Yêu cầu hệ thống
-- **Node.js** (v20+ khuyến nghị) và **npm**
-- **FFmpeg** *(bắt buộc để xuất video `.mp4` và điều chỉnh tốc độ giọng đọc)*:
-  - Windows: `winget install Gyan.FFmpeg`
-  - macOS: `brew install ffmpeg`
-  - Linux (Ubuntu/Debian): `sudo apt install ffmpeg`
-- **LibreOffice + Ghostscript** *(tùy chọn — để render `.pptx` sát với PowerPoint nhất; nếu không cài, ứng dụng tự dùng SVG fallback)*.
+| Thành phần | Yêu cầu |
+| --- | --- |
+| **Node.js** | Cài [Node.js 22.12 hoặc mới hơn](https://nodejs.org/), kèm npm. |
+| **Trình duyệt** | Chrome hoặc Edge phiên bản gần đây. |
+| **PowerPoint** | Khuyến nghị trên Windows để kết xuất sát bố cục gốc. Máy không có PowerPoint dùng các phương án dự phòng của tool. |
+| **Font của bài trình chiếu** | Cài các font sử dụng trong PPTX để hạn chế thay font hoặc xuống dòng khác. |
+| **Kết nối mạng** | Cần khi cài thư viện, lấy key và gọi Gemini. |
 
-#### 1. Clone dự án & cài đặt thư viện
+FFmpeg được cài qua dependency `ffmpeg-static`. Nếu quá trình tải binary bị chặn, cài FFmpeg hệ thống và bảo đảm gọi được lệnh `ffmpeg`. LibreOffice và Ghostscript là các thành phần tùy chọn cho luồng kết xuất dự phòng. Bố cục có thể khác giữa các engine, nhất là với font thiếu hoặc đồ họa phức tạp.
+
+### 2. Tải mã nguồn
+
+**Dùng Git:**
+
 ```bash
-git clone https://github.com/minh-kendo25/Silde-to-Video-AI.git
-cd Silde-to-Video-AI
-npm install
+git clone https://github.com/minh-kendo25/Silde-to-Video-AI.git slide-to-video-ai
+cd slide-to-video-ai
 ```
 
-#### 2. Cấu hình biến môi trường
-Tạo file `.env` từ `.env.example` và điền khóa API Gemini của bạn:
-```env
-GEMINI_API_KEY="your_real_gemini_api_key"
-APP_URL="http://localhost:3000"
-```
+**Không dùng Git:** tại trang repository, chọn **Code → Download ZIP**, giải nén rồi mở thư mục có `package.json`.
 
-#### 3. Khởi chạy ứng dụng
+### 3. Chạy tool
+
+**Windows, cách đơn giản:** nhấp đúp `START-WINDOWS.cmd`.
+
+- Lần đầu script tự chạy `npm ci` để cài thư viện. Chờ cài xong và máy chủ khởi động.
+- Mở **[http://localhost:3000](http://localhost:3000)**.
+- Những lần sau chạy lại cùng tệp. Giữ cửa sổ terminal mở trong lúc dùng tool; nhấn **Ctrl+C** để dừng.
+
+**Hoặc dùng terminal trên Windows/macOS/Linux:**
+
 ```bash
-# Chế độ phát triển (Express + Vite HMR tại http://localhost:3000)
+npm ci
 npm run dev
-
-# Kiểm tra TypeScript
-npm run lint
-
-# Build production
-npm run build
 ```
 
-### 📁 Cấu trúc dự án
+> Không cần tạo `.env` để bắt đầu. Nhập API key bằng nút **API key** trong giao diện. Không có key vẫn có thể chỉnh slide và xuất video với audio đã có.
+
+## Kết nối Gemini API key
+
+Mỗi người dùng key từ tài khoản Google của mình, trên bản tool chạy ở máy mình.
+
+1. Nhấn **API key** ở thanh trên cùng.
+2. Chọn **Mở Google AI Studio**, hoặc truy cập [trang tạo key](https://aistudio.google.com/apikey).
+3. Đăng nhập Google, vào **API Keys**, chọn **Create API key** và chọn/tạo dự án theo hướng dẫn.
+4. Sao chép key, dán vào tool rồi chọn **Lưu key**.
+5. Nhấn **Kiểm tra**. Khi kết nối hợp lệ, chuyển sang **Voice** để tạo giọng đọc.
+
+![Màn hình nhập key riêng và hướng dẫn mở Google AI Studio](docs/images/api-key-setup.png)
+
+Key đã lưu chỉ hiển thị bốn ký tự cuối. Có thể thêm nhiều key hoặc xóa key trong giao diện. Khi một key chạm hạn mức, bộ chọn key hiện có hỗ trợ chuyển sang key khác còn sử dụng được; không bảo đảm mọi yêu cầu đều hoàn tất nếu các key cùng hết quota.
+
+**Lưu ý về tài khoản Google:** kiểm tra kết nối thành công chưa bảo đảm tài khoản được cấp quyền cho mọi model TTS. Quyền model, khu vực, xác minh dự án, quota và billing phụ thuộc Google. Có thể phát sinh phí theo mức sử dụng. Xem [hướng dẫn API key chính thức](https://aistudio.google.com/docs/api-key) và kiểm tra hạn mức trước khi tạo voice hàng loạt.
+
+## Cách sử dụng
+
+### Bước 1 — Chuẩn bị và nhập PowerPoint
+
+- Trong PowerPoint, nhập lời thuyết minh vào **Notes / Speaker Notes** của từng slide.
+- Lưu tệp `.pptx`, chọn **Nhập PPTX** trong tool và chờ xử lý. Luồng upload theo từng phần hỗ trợ PPTX tối đa **200 MB**.
+- Chọn slide trong danh sách bên trái. Có thể sửa hoặc bổ sung lời đọc trực tiếp trong tool.
+
+### Bước 2 — Chỉnh slide và chữ
+
+- Vào **Slide** để đặt số giây hiển thị trước video demo. Phạm vi thời lượng riêng là **0,5–600 giây**; chọn **Tự động** để trở về cách tính theo voice và khoảng chờ.
+- Vào **Chữ**, chọn textbox trên canvas hoặc trong danh sách **Ô chữ**, rồi sửa nội dung, font, màu, cỡ và căn lề.
+- Kéo mép khung để di chuyển, kéo tay nắm để đổi kích thước. Thay đổi tự lưu theo dự án.
+- Chữ đã nằm trong ảnh/PDF không thể chỉnh như textbox. Với slide phức tạp, có thể xuất PDF từ PowerPoint rồi vào **Media → Nhập PDF ảnh slide** để thay ảnh kết xuất.
+
+### Bước 3 — Tạo và chỉnh voice
+
+1. Vào **Voice**, kiểm tra nội dung **Speaker Notes**.
+2. Mở **Thiết lập giọng đọc** để chọn giọng, ngôn ngữ, tốc độ, phong cách và khoảng nghỉ. Có thể dùng cấu hình toàn bài hoặc riêng từng slide.
+3. Chọn **Tạo Audio** và phát thử. Muốn tạo nhiều slide, dùng **Tạo voice còn thiếu / cần cập nhật**; tùy chọn tạo lại toàn bộ nằm trong phần hàng loạt.
+4. Nếu sửa lời sau khi đã tạo voice, audio sẽ cần cập nhật. Tạo lại voice để âm thanh khớp lời mới.
+5. Tải riêng WAV hoặc tải tất cả audio dưới dạng ZIP khi cần.
+
+### Bước 4 — Thêm video demo
+
+- Chọn slide rồi vào **Media → Thêm video**. Hỗ trợ MP4, WebM, MOV, M4V, tối đa **150 MB và 30 phút/clip**.
+- Video phát **sau phần trình bày của slide**; phần màu tím trên timeline là clip demo.
+- Dùng **Xem trên timeline**, **Thay video**, **Gỡ video khỏi slide** và **Tắt âm thanh video** để quản lý clip. Nếu giữ tiếng video đồng thời với voice, hai nguồn âm thanh có thể phát cùng lúc.
+- Video demo thuộc dự án trong tool và MP4 xuất ra; thao tác này không nhúng clip vào PPTX gốc.
+
+### Bước 5 — Căn timeline
+
+| Thao tác | Cách làm |
+| --- | --- |
+| Tua đến vị trí bất kỳ | Kéo đầu vạch xanh hoặc nhấn giữ và kéo trên thước thời gian. |
+| Đổi độ dài phần slide | Kéo tay nắm xanh ở cuối phần slide; không làm cắt hay dời voice hiện có. |
+| Di chuyển voice | Kéo thân clip xanh lá. |
+| Cắt / khôi phục voice | Kéo mép trái/phải của clip xanh lá, tối đa trong độ dài file nguồn. |
+| Nhập thời gian chính xác | Mở **Voice → Vị trí và cắt track voice**. |
+| Kéo ra ngoài vùng đang thấy | Giữ chuột sát mép, timeline tự cuộn. |
+| Hủy thao tác đang kéo | Nhấn **Esc** trước khi thả chuột. |
+| Xem toàn bộ bài | Chọn **Vừa khung**, hoặc dùng thanh zoom. |
+| Tăng không gian chỉnh track | Kéo đường phân cách phía trên timeline. |
+
+Voice và hình ảnh có thời lượng độc lập. Voice có thể chạy qua video demo hoặc sang slide khác; các voice chồng thời gian nằm trên nhiều hàng và được trộn khi xuất. Nếu voice kéo dài quá phần hình, khung hình cuối được giữ tới hết voice. Không thể kéo voice dài hơn file nguồn; cần viết thêm lời và tạo lại audio nếu muốn có nội dung dài hơn.
+
+### Bước 6 — Xem trước và xuất MP4
+
+- Nhấn **Phát thử** để kiểm tra hình, lời đọc và video demo trên cùng timeline.
+- Chọn hiệu ứng trong **Hiệu ứng**; tùy chọn chuyển cảnh và khoảng chờ nằm ở **Tùy chọn timeline** hoặc màn hình xuất video.
+- Nhấn **Xuất video**, chọn **720p / 1080p / 4K**, chờ tiến trình hoàn tất rồi tải MP4.
+- Muốn xuất riêng slide đang chọn, dùng **Xuất MP4 riêng slide** hoặc **Xuất MP4 slide** trong khu Voice.
+
+> Tool tạo chuyển động theo các preset của editor. Không nên mặc định mọi animation, font hoặc hiệu ứng gốc của PowerPoint đều được tái hiện nguyên vẹn. Hãy phát thử trước khi xuất toàn bài.
+
+## Lưu dữ liệu, cập nhật và chia sẻ
+
+Dự án tự lưu trên máy chạy server. Mở lại tool và chọn dự án trên thanh trên cùng để làm tiếp.
+
 ```text
-Silde-to-Video-AI/
-├── server.ts                  # Máy chủ Express + API + Vite dev middleware
-├── server/
-│   ├── pptxService.ts         # Phân tích .pptx, trích xuất Speaker Notes & render PNG
-│   ├── ttsService.ts          # Tạo giọng đọc AI qua Gemini TTS & đóng gói ZIP audio
-│   ├── videoService.ts        # Render & ghép video MP4 bằng FFmpeg
-│   └── storage.ts             # Quản lý lưu trữ dự án cục bộ trong thư mục data/
-├── src/
-│   ├── App.tsx                # Giao diện chính của ứng dụng
-│   ├── components/            # ImportDropzone, SlideListPanel, PreviewStage,
-│   │                          # InspectorPanel, TimelinePanel, TopToolbar, ExportModal
-│   ├── services/api.ts        # Giao tiếp REST API với backend
-│   └── types/project.ts       # Định nghĩa kiểu dữ liệu Project, Slide, Voice, Video
-├── .env.example               # Mẫu cấu hình biến môi trường
-├── package.json
-└── vite.config.ts
+data/
+├── projects/<id>/
+│   ├── project.json      # Nội dung, tùy chọn và vị trí các track
+│   ├── slides/           # Ảnh slide và các layer
+│   ├── audio/            # WAV nguồn
+│   ├── media/            # Video demo
+│   └── exports/          # MP4 đã xuất
+└── settings/
+    └── ai-credentials.json  # Cấu hình key trên máy
 ```
 
----
+- File key là cấu hình nhạy cảm trên máy server, tách khỏi bài thuyết trình; không lưu key trong localStorage của trình duyệt. Mặc định server chỉ lắng nghe `127.0.0.1` và màn hình key chỉ nhận yêu cầu từ máy chạy tool.
+- Khi có cấu hình key trong giao diện, tool ưu tiên danh sách đó. Xóa key cá nhân cuối cùng sẽ tắt danh sách này, không tự chuyển về `.env`. Nếu chưa từng cấu hình bằng giao diện, cấu hình `.env` cũ vẫn được hỗ trợ.
+- Để **sao lưu dự án**, sao chép thư mục dự án tương ứng trong `data/projects/` khi không có tác vụ ghi/xuất đang chạy. Giữ riêng bản sao key của chính bạn nếu cần khôi phục cấu hình.
+- Để **cập nhật mã nguồn**, dừng server, sao lưu dữ liệu quan trọng, `git pull`, chạy lại `npm ci` nếu dependency thay đổi, rồi `npm run dev`. Không xóa `data/` khi cập nhật.
 
-## 🇬🇧 English
+**Gửi tool cho người khác:**
 
-### 📖 Overview
-**Slide to Video AI** is a full-stack web application that converts PowerPoint (`.pptx`) decks with **Speaker Notes** into complete narrated MP4 videos. It extracts slides and notes, generates natural AI voiceovers via **Google Gemini TTS**, provides an interactive editor (Preview, Inspector, Timeline), and renders final videos using **FFmpeg**.
-
-### ✨ Key Features
-- **Chunked `.pptx` Import:** Upload presentations up to 200MB and automatically extract slides and Speaker Notes.
-- **Flexible Slide Rendering:** Uses **LibreOffice + Ghostscript** when available for high-fidelity rendering, with automatic fallback to **SVG + `@resvg/resvg-js`**.
-- **AI Voiceover (Google Gemini TTS):** Generate `.wav` narration per slide or in batch with customizable voice, language, style, speed, pauses, and `.zip` audio export.
-- **Interactive Studio UI:** Preview slides, edit Speaker Notes, override per-slide voice settings, manage Timeline, and switch between saved local projects.
-- **MP4 Video Export (720p / 1080p / 4K):** Export a single slide or the full presentation with transitions (`none`, `fade`, `slide`, `dissolve`) powered by **FFmpeg** with live progress streaming.
-
-### 🛠️ Tech Stack
-- **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide Icons, Motion
-- **Backend:** Node.js, Express, `tsx`, Multer
-- **AI / TTS:** Google Gemini API (`@google/genai`)
-- **PPTX & Media Processing:** JSZip, `fast-xml-parser`, `@resvg/resvg-js`, FFmpeg *(required for MP4 export)*, LibreOffice + Ghostscript *(optional)*
-
-### 🚀 Getting Started
-
-#### Prerequisites
-- **Node.js** (v20+ recommended) and **npm**
-- **FFmpeg** *(required for MP4 export & audio speed adjustment)*:
-  - Windows: `winget install Gyan.FFmpeg`
-  - macOS: `brew install ffmpeg`
-  - Linux (Ubuntu/Debian): `sudo apt install ffmpeg`
-- **LibreOffice + Ghostscript** *(optional — improves `.pptx` rendering fidelity; falls back to SVG rendering if omitted)*.
-
-#### 1. Clone & Install
 ```bash
-git clone https://github.com/minh-kendo25/Silde-to-Video-AI.git
-cd Silde-to-Video-AI
-npm install
+npm run share
 ```
 
-#### 2. Configure Environment Variables
-Copy `.env.example` to `.env` and add your Gemini API key:
+Lệnh tạo ZIP sạch trong thư mục **Downloads**, gồm mã nguồn, ảnh hướng dẫn và README. Gói loại `.env`, key, `data/`, dự án/video/voice cá nhân, `node_modules/` và lịch sử Git. Người nhận giải nén, cài Node.js rồi chạy `START-WINDOWS.cmd` hoặc các lệnh cài đặt ở trên.
+
+## Cấu hình tùy chọn
+
+Chỉ cần `.env` nếu muốn thay đổi cổng hoặc giữ cách cấu hình key qua môi trường:
+
 ```env
-GEMINI_API_KEY="your_real_gemini_api_key"
-APP_URL="http://localhost:3000"
+PORT=3000
+HOST=127.0.0.1
+GEMINI_API_KEY=
+# GEMINI_API_KEYS=your_first_key,your_second_key
 ```
 
-#### 3. Run the App
+Có thể bắt đầu từ `.env.example`. Không đưa key thật vào file mẫu hoặc commit `.env`. `npm run build` chỉ tạo frontend; để sử dụng đầy đủ API, cần chạy máy chủ Express của tool. `npm run preview` riêng lẻ không thay thế backend.
+
+## Xử lý lỗi thường gặp
+
+| Hiện tượng | Cách xử lý |
+| --- | --- |
+| Không nhận lệnh `node` / `npm`, hoặc Vite báo Node quá cũ | Cài Node.js 22.12+, mở lại terminal rồi chạy `node -v` và `npm -v`. |
+| `npm ci` thất bại khi tải dependency/FFmpeg | Khắc phục mạng/proxy rồi chạy lại `npm ci` đến khi hoàn tất. FFmpeg hệ thống là phương án chạy dự phòng nếu binary đóng kèm không dùng được; kiểm tra bằng `ffmpeg -version`. |
+| Cổng 3000 đang được sử dụng | Dừng phiên tool cũ hoặc đặt `PORT=3001` trong `.env`, rồi mở cổng tương ứng. |
+| API trả 404 sau khi cập nhật code | Dừng server cũ và khởi động lại bằng `npm run dev`, sau đó F5 trình duyệt. |
+| Không tạo được voice | Mở **API key → Kiểm tra**; xem quyền Gemini/TTS, xác minh dự án, quota và billing trong AI Studio. Đợi hết giới hạn hoặc dùng key hợp lệ khác khi được phép. |
+| Chữ xuống dòng khác hoặc thiếu font | Cài font của PPTX, ưu tiên PowerPoint trên Windows, hoặc nhập PDF ảnh slide. |
+| Audio không khớp với lời mới | Tạo lại voice sau khi sửa Speaker Notes; kiểm tra vị trí và điểm cắt của track. |
+| Video có hai giọng/âm thanh chồng nhau | Kiểm tra các voice bị chồng và tùy chọn **Tắt âm thanh video** trong Media. |
+| Xuất video chậm | Thử 720p, giảm chuyển động hoặc chọn **Tắt (Slide tĩnh)**; 4K và nhiều layer tốn nhiều thời gian hơn. |
+
+## Dành cho lập trình viên
+
+React + TypeScript + Vite + Tailwind ở frontend; Express + Node.js ở backend. Xử lý PPTX bằng JSZip, XML và các engine render; tạo voice bằng Gemini; xuất media bằng FFmpeg.
+
 ```bash
-# Development mode (Express + Vite HMR at http://localhost:3000)
-npm run dev
-
-# TypeScript type-check
-npm run lint
-
-# Production build
-npm run build
+npm run lint        # Kiểm tra TypeScript
+npm test            # Test render, media, audio, timeline và cấu hình key
+npm run test:native # Tùy chọn: kiểm tra PowerPoint thật trên Windows
+npm run build       # Build frontend
+npm run share       # Tạo gói ZIP không có dữ liệu cá nhân
 ```
 
-### 📁 Project Structure
 ```text
-Silde-to-Video-AI/
-├── server.ts                  # Express server, API routes & Vite middleware
-├── server/
-│   ├── pptxService.ts         # .pptx parsing, Speaker Notes extraction & PNG rendering
-│   ├── ttsService.ts          # Gemini TTS audio generation & ZIP export
-│   ├── videoService.ts        # FFmpeg single-slide & full MP4 rendering
-│   └── storage.ts             # Local project storage under data/
-├── src/
-│   ├── App.tsx                # Main studio UI
-│   ├── components/            # ImportDropzone, SlideListPanel, PreviewStage,
-│   │                          # InspectorPanel, TimelinePanel, TopToolbar, ExportModal
-│   ├── services/api.ts        # Backend REST API client
-│   └── types/project.ts       # Shared TypeScript types
-├── .env.example               # Environment variables template
-├── package.json
-└── vite.config.ts
+src/components/      Các khu công cụ, preview và timeline
+src/hooks/           Chỉnh chữ trực tiếp và thao tác kéo timeline
+src/utils/           Chuyển động, bố cục chữ và tọa độ timeline
+src/services/api.ts  API client
+server/             Import PPTX, voice, render, export và cấu hình key
+scripts/            Đóng gói chia sẻ
+tests/              Các ca kiểm tra tự động
+docs/images/        Ảnh minh họa README
 ```
+
+## English quick start
+
+<details>
+<summary><strong>Open the English guide</strong></summary>
+
+1. Install **Node.js 22.12+**.
+2. Clone this repository or download and extract its ZIP.
+3. Run `START-WINDOWS.cmd` on Windows, or `npm ci` followed by `npm run dev`.
+4. Open **http://localhost:3000**, select **API key**, and add your own key from [Google AI Studio](https://aistudio.google.com/apikey).
+5. Import a PPTX, edit Speaker Notes, generate narration, add demo clips, adjust the independent tracks and export MP4.
+
+Microsoft PowerPoint and the presentation's fonts are recommended for faithful rendering on Windows. Other platforms use fallback renderers, whose output may differ. FFmpeg is bundled through the npm dependency; a system installation can be used as fallback.
+
+Keys and projects stay on the local server. Use `npm run share` to distribute the tool without credentials or personal project data. Gemini model access, quotas and any charges depend on your Google account and project.
+
+</details>

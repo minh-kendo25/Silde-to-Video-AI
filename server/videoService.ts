@@ -7,6 +7,8 @@ import { fileURLToPath } from 'url';
 import { Worker } from 'worker_threads';
 import {
   getSlideEffectiveDuration,
+  buildProjectTimeline,
+  getSlidePresentationDuration,
   getTimelineTotalDuration,
   padSlideNumber,
   type ExportJobStatus,
@@ -23,6 +25,7 @@ import { loadSlideScene } from './motionService.ts';
 import { ensureProjectScenes } from './pptxService.ts';
 import {
   getAudioDir,
+  getMediaDir,
   getExportsDir,
   getSlidesDir,
   loadProject,
@@ -131,49 +134,48 @@ function runFfmpegWithProgress(
   });
 }
 
-async function prepareSlideAudioWav(
-  slide: SlideItem,
-  audioDir: string,
-  settings: VideoSettings,
+async function prepareSilentAudioWav(
   targetDuration: number,
   outWavPath: string
 ): Promise<void> {
-  const hasRealAudio = Boolean(
-    slide.audioFile &&
-      slide.audioDuration &&
-      slide.audioDuration > 0 &&
-      fs.existsSync(resolveSafePath(audioDir, slide.audioFile))
-  );
+  // Visual segments retain their demo soundtrack; narration is mixed on an independent track later.
+  await runFfmpegWithProgress(['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', targetDuration.toFixed(3), '-c:a', 'pcm_s16le', outWavPath], targetDuration, () => {});
+}
 
-  if (!hasRealAudio) {
-    // Generate clean 48kHz stereo silence matching targetDuration
-    await runFfmpegWithProgress(
-      [
-        '-f',
-        'lavfi',
-        '-i',
-        'anullsrc=r=48000:cl=stereo',
-        '-t',
-        targetDuration.toFixed(3),
-        '-c:a',
-        'pcm_s16le',
-        outWavPath,
-      ],
-      targetDuration,
-      () => {}
-    );
-    return;
+async function mixProjectNarration(project: ProjectData, settings: VideoSettings, outputPath: string, singleSlideIndex?: number): Promise<void> {
+  const timeline = buildProjectTimeline(project.slides, settings);
+  const selected = singleSlideIndex === undefined ? undefined : timeline.segments.find(segment => segment.slide.index === singleSlideIndex);
+  const origin = selected?.startTime ?? 0;
+  const voices = timeline.segments.filter(segment => segment.slide.audioFile && segment.audioEnd > origin && (singleSlideIndex === undefined || segment.slide.index === singleSlideIndex));
+  const visualDuration = selected?.duration ?? timeline.visualDuration;
+  const duration = selected ? Math.max(visualDuration, selected.audioEnd - origin) : timeline.totalDuration;
+  if (!voices.length) return;
+  const args = ['-i', outputPath];
+  const filters = [`[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=${duration.toFixed(3)},asetpts=PTS-STARTPTS[base]`];
+  const labels = ['[base]'];
+  for (const [index, segment] of voices.entries()) {
+    const sourcePath = resolveSafePath(getAudioDir(project.id), segment.slide.audioFile!);
+    if (!fs.existsSync(sourcePath)) throw new Error(`Không tìm thấy voice của slide ${segment.slide.index}.`);
+    args.push('-i', sourcePath);
+    const skip = Math.max(0, origin - segment.audioStart);
+    const sourceStart = segment.audioSourceStart + skip;
+    const delay = Math.round(Math.max(0, segment.audioStart - origin) * 1000);
+    const label = `voice${index}`;
+    filters.push(`[${index+1}:a]atrim=start=${sourceStart.toFixed(3)}:end=${segment.audioSourceEnd.toFixed(3)},asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay=${delay}|${delay}[${label}]`);
+    labels.push(`[${label}]`);
   }
-
-  const audioPath = resolveSafePath(audioDir, slide.audioFile!);
-  const preMs = Math.max(0, Math.round(settings.preDelay * 1000));
-  const filter = `aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo,adelay=${preMs}|${preMs},apad=whole_dur=${targetDuration.toFixed(3)},atrim=0:${targetDuration.toFixed(3)}`;
-
-  await runFfmpegWithProgress(
-    ['-i', audioPath, '-af', filter, '-c:a', 'pcm_s16le', outWavPath],
-    targetDuration,
-    () => {}
-  );
+  filters.push(`${labels.join('')}amix=inputs=${labels.length}:normalize=0:dropout_transition=0,apad,atrim=duration=${duration.toFixed(3)}[audio]`);
+  args.push('-filter_complex', filters.join(';'), '-map', '0:v:0', '-map', '[audio]');
+  if (duration > visualDuration + 0.02) {
+    const res = RESOLUTION_MAP[settings.resolution] || RESOLUTION_MAP['1080p'];
+    args.push('-vf', `tpad=stop_mode=clone:stop_duration=${(duration-visualDuration+0.1).toFixed(3)}`, '-c:v', 'libx264', '-preset', res.preset, '-crf', res.crf, '-pix_fmt', 'yuv420p');
+  } else args.push('-c:v', 'copy');
+  const mixedPath = `${outputPath}.mixed.mp4`;
+  args.push('-t', duration.toFixed(3), '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', mixedPath);
+  try {
+    await runFfmpegWithProgress(args, duration, () => {});
+    fs.rmSync(outputPath, { force: true }); fs.renameSync(mixedPath, outputPath);
+  } finally { fs.rmSync(mixedPath, { force: true }); }
 }
 
 let cachedFastFontConfig: {
@@ -228,6 +230,7 @@ function getSceneEntranceEndTime(scene: SlideScene, preset: MotionPreset): numbe
 async function renderAnimatedSceneSegment(params: {
   scene: SlideScene;
   slidesDir: string;
+  slideImageFile: string;
   normWav: string;
   duration: number;
   preset: MotionPreset;
@@ -236,7 +239,18 @@ async function renderAnimatedSceneSegment(params: {
   isIntermediate?: boolean;
   onProgress: (ratio: number) => void;
 }): Promise<void> {
-  const { scene, slidesDir, normWav, duration, preset, resCfg, outputPath, isIntermediate, onProgress } = params;
+  const {
+    scene,
+    slidesDir,
+    slideImageFile,
+    normWav,
+    duration,
+    preset,
+    resCfg,
+    outputPath,
+    isIntermediate,
+    onProgress,
+  } = params;
   const encodePreset = isIntermediate ? 'ultrafast' : 'veryfast';
   const entranceEnd = Math.min(duration, getSceneEntranceEndTime(scene, preset) + 0.08);
 
@@ -245,6 +259,7 @@ async function renderAnimatedSceneSegment(params: {
       workerData: {
         scene,
         slidesDir,
+        slideImageFile,
         normWav,
         duration,
         entranceEnd,
@@ -278,7 +293,7 @@ async function renderAnimatedSceneSegment(params: {
     });
 
     worker.on('exit', (code) => {
-      if (!settled && code !== 0) {
+      if (!settled) {
         settled = true;
         reject(new Error(`Worker render kết thúc với mã lỗi ${code}.`));
       }
@@ -310,8 +325,32 @@ async function renderSlideSegmentMp4(params: {
     isIntermediate,
     onProgress,
   } = params;
+  if (slide.videoClip) {
+    const clip = slide.videoClip;
+    const clipPath = resolveSafePath(getMediaDir(project.id), clip.fileName);
+    if (!fs.existsSync(clipPath)) throw new Error(`Không tìm thấy video của Slide ${slide.index}.`);
+    const baseDuration = getSlidePresentationDuration(slide, settings);
+    const basePath = `${outputPath}.base.mp4`;
+    try {
+      await renderSlideSegmentMp4({ ...params, slide: { ...slide, videoClip: undefined }, duration: baseDuration, outputPath: basePath, onProgress: r => onProgress(r * 0.4) });
+      const vf = `scale=${resCfg.width}:${resCfg.height}:force_original_aspect_ratio=decrease,pad=${resCfg.width}:${resCfg.height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS`;
+      const audioInput = clip.hasAudio ? '[1:a:0]' : '[2:a:0]';
+      const graph = [
+        `[0:v]${vf}[v0]`,
+        `[1:v:0]${vf},tpad=stop_mode=clone:stop_duration=0.1,trim=duration=${clip.duration.toFixed(3)}[v1]`,
+        `[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=${baseDuration.toFixed(3)},asetpts=PTS-STARTPTS[a0]`,
+        `${audioInput}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${clip.muted ? 0 : 1},apad,atrim=duration=${clip.duration.toFixed(3)},asetpts=PTS-STARTPTS[a1]`,
+        '[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]',
+      ].join(';');
+      const args = ['-i', basePath, '-i', clipPath];
+      if (!clip.hasAudio) args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
+      args.push('-filter_complex', graph, '-map', '[v]', '-map', '[a]', '-t', duration.toFixed(3), '-c:v', 'libx264', '-preset', resCfg.preset, '-crf', resCfg.crf, '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', outputPath);
+      await runFfmpegWithProgress(args, duration, r => onProgress(0.4 + r * 0.6));
+    } finally { fs.rmSync(basePath, { force: true }); }
+    return;
+  }
+
   const preset: MotionPreset = settings.motionPreset || 'smooth';
-  const encodePreset = isIntermediate ? 'ultrafast' : resCfg.preset;
 
   if (preset !== 'none') {
     if (project.renderEngine === 'ooxml' || project.renderEngine === 'powerpoint') {
@@ -320,6 +359,7 @@ async function renderSlideSegmentMp4(params: {
         await renderAnimatedSceneSegment({
           scene,
           slidesDir: getSlidesDir(project.id),
+          slideImageFile: slide.imageFile,
           normWav,
           duration,
           preset,
@@ -331,50 +371,9 @@ async function renderSlideSegmentMp4(params: {
         return;
       }
     }
-
-    // Smooth Ken Burns camera motion on pixel-perfect PowerPoint / LibreOffice / PDF PNG slides
-    const fps = 30;
-    const totalFrames = Math.max(1, Math.ceil(duration * fps));
-    const maxZoom = preset === 'dynamic' ? 1.07 : preset === 'minimal' ? 1.025 : 1.045;
-    const zoomStep = ((maxZoom - 1) / totalFrames).toFixed(6);
-    const vf = `scale=${resCfg.width}:${resCfg.height}:force_original_aspect_ratio=decrease,pad=${resCfg.width}:${resCfg.height}:(ow-iw)/2:(oh-ih)/2:black,scale=${Math.round(resCfg.width * 1.25)}:${Math.round(resCfg.height * 1.25)},zoompan=z='min(zoom+${zoomStep},${maxZoom})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${resCfg.width}x${resCfg.height}:fps=${fps},setsar=1,format=yuv420p`;
-
-    await runFfmpegWithProgress(
-      [
-        '-loop',
-        '1',
-        '-i',
-        imagePath,
-        '-i',
-        normWav,
-        '-t',
-        duration.toFixed(3),
-        '-vf',
-        vf,
-        '-c:v',
-        'libx264',
-        '-preset',
-        encodePreset,
-        '-crf',
-        resCfg.crf,
-        '-pix_fmt',
-        'yuv420p',
-        '-c:a',
-        'aac',
-        '-b:a',
-        '192k',
-        '-movflags',
-        '+faststart',
-        '-shortest',
-        outputPath,
-      ],
-      duration,
-      onProgress
-    );
-    return;
   }
 
-  // Static fast path when motionPreset === 'none'
+  // Keep raster-only and unverified slides intact; slide transitions still apply.
   const vf = `scale=${resCfg.width}:${resCfg.height}:force_original_aspect_ratio=decrease,pad=${resCfg.width}:${resCfg.height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p`;
   await runFfmpegWithProgress(
     [
@@ -441,7 +440,6 @@ export function startSingleSlideExport(
   void (async () => {
     const exportsDir = getExportsDir(project.id);
     const slidesDir = getSlidesDir(project.id);
-    const audioDir = getAudioDir(project.id);
     const tmpDir = path.resolve(exportsDir, `_tmp_${jobId}`);
     fs.mkdirSync(tmpDir, { recursive: true });
 
@@ -455,7 +453,7 @@ export function startSingleSlideExport(
       }
 
       const normWav = path.resolve(tmpDir, 'slide_audio.wav');
-      await prepareSlideAudioWav(slide, audioDir, settings, duration, normWav);
+      await prepareSilentAudioWav( getSlidePresentationDuration(slide, settings), normWav);
 
       const resCfg = RESOLUTION_MAP[settings.resolution] || RESOLUTION_MAP['1080p'];
       const outputFile = `slide_${padSlideNumber(slide.index)}_${settings.resolution}.mp4`;
@@ -491,6 +489,8 @@ export function startSingleSlideExport(
           });
         },
       });
+
+      await mixProjectNarration(readyProject, settings, outputPath, slideIndex);
 
       updateJob(jobId, {
         status: 'completed',
@@ -538,7 +538,6 @@ export function startFullVideoExport(
   void (async () => {
     const exportsDir = getExportsDir(project.id);
     const slidesDir = getSlidesDir(project.id);
-    const audioDir = getAudioDir(project.id);
     const tmpDir = path.resolve(exportsDir, `_tmp_${jobId}`);
     fs.mkdirSync(tmpDir, { recursive: true });
 
@@ -557,7 +556,7 @@ export function startFullVideoExport(
       const normAudioFiles: string[] = [];
       for (let i = 0; i < slides.length; i++) {
         const wavOut = path.resolve(tmpDir, `audio_${padSlideNumber(i + 1)}.wav`);
-        await prepareSlideAudioWav(slides[i], audioDir, settings, durations[i], wavOut);
+        await prepareSilentAudioWav( getSlidePresentationDuration(slides[i], settings), wavOut);
         normAudioFiles.push(wavOut);
         const prepPct = 5 + Math.round(((i + 1) / slides.length) * 20);
         updateJob(jobId, {
@@ -574,7 +573,7 @@ export function startFullVideoExport(
       const readyProject = motionPreset !== 'none' ? await ensureProjectScenes(project) : project;
       const readySlides = readyProject.slides;
 
-      if (motionPreset !== 'none') {
+      if (motionPreset !== 'none' || slides.some(slide => slide.videoClip)) {
         // Render slides in parallel on real OS worker_threads (capped at 3 to avoid RAM spikes)
         const concurrency = Math.min(3, Math.max(1, Math.floor(os.cpus().length / 2)));
         const segmentPaths: string[] = new Array(readySlides.length);
@@ -680,9 +679,9 @@ export function startFullVideoExport(
 
           for (let i = 1; i < segmentPaths.length; i++) {
             const overlap = Math.min(
-              Math.max(0.2, settings.transitionDuration),
-              durations[i - 1] * 0.35,
-              durations[i] * 0.35
+              Math.max(0, settings.transitionDuration),
+              durations[i - 1] * 0.4,
+              durations[i] * 0.4
             );
             const offset = Math.max(0, timelineLength - overlap);
             const nextV = i === segmentPaths.length - 1 ? 'vout' : `vt${i}`;
@@ -870,9 +869,9 @@ export function startFullVideoExport(
 
         for (let i = 1; i < slides.length; i++) {
           const overlap = Math.min(
-            Math.max(0.2, settings.transitionDuration),
-            durations[i - 1] * 0.35,
-            durations[i] * 0.35
+            Math.max(0, settings.transitionDuration),
+            durations[i - 1] * 0.4,
+            durations[i] * 0.4
           );
           const offset = Math.max(0, timelineLength - overlap);
           const nextV = i === slides.length - 1 ? 'vout' : `vt${i}`;
@@ -932,6 +931,9 @@ export function startFullVideoExport(
           }
         );
       }
+
+      updateJob(jobId, { progress: 98, message: 'Đang ghép track voice theo timeline...' });
+      await mixProjectNarration(readyProject, settings, outputPath);
 
       // Persist last export metadata on project
       const latest = loadProject(project.id);

@@ -1,5 +1,6 @@
 import type {
   ExportJobStatus,
+  AudioEdit,
   MotionPreset,
   ProjectData,
   ProjectSummary,
@@ -7,7 +8,34 @@ import type {
   SlideScene,
   VideoSettings,
   VoiceConfig,
+  EditableTextBox,
+  TextBoxEdit,
 } from '../types/project';
+
+export async function fetchTextBoxesApi(projectId: string, slideIndex: number): Promise<{ boxes: EditableTextBox[]; supported: boolean; message?: string }> {
+  return parseJsonResponse(await fetch(`/api/projects/${encodeURIComponent(projectId)}/slides/${slideIndex}/textboxes`));
+}
+
+export interface LiveTextEditorData {
+  boxes: EditableTextBox[];
+  originalBoxes: EditableTextBox[];
+  supported: boolean;
+  backgroundFile?: string;
+  edits?: Record<string, TextBoxEdit>;
+  message?: string;
+}
+export async function fetchLiveTextApi(projectId: string, index: number): Promise<LiveTextEditorData> {
+  return parseJsonResponse(await fetch(`/api/projects/${encodeURIComponent(projectId)}/slides/${index}/live-text`));
+}
+export async function saveLiveTextApi(projectId: string, index: number, input: { backgroundFile: string; edits: Record<string, TextBoxEdit>; layers: Record<string, string>; poster: string }): Promise<{ project: ProjectData }> {
+  return parseJsonResponse(await fetch(`/api/projects/${encodeURIComponent(projectId)}/slides/${index}/live-text`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }));
+}
+
+export async function updateTextBoxApi(projectId: string, slideIndex: number, shapeId: string, patch: TextBoxEdit | null): Promise<{ project: ProjectData; boxes: EditableTextBox[]; supported: boolean }> {
+  return parseJsonResponse(await fetch(`/api/projects/${encodeURIComponent(projectId)}/slides/${slideIndex}/textboxes/${encodeURIComponent(shapeId)}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch === null ? { reset: true } : patch),
+  }));
+}
 
 async function parseJsonResponse<T>(res: Response): Promise<T> {
   const rawText = await res.text();
@@ -191,6 +219,8 @@ export async function updateSlideApi(
   slideIndex: number,
   patch: {
     notes?: string;
+    durationOverride?: number | null;
+    audioEdit?: AudioEdit | null;
     useCustomVoice?: boolean;
     voiceOverride?: VoiceConfig;
   }
@@ -378,3 +408,31 @@ export async function choreographAllSlidesApi(
   );
   return parseJsonResponse(res);
 }
+
+export function getSlideVideoUrl(projectId: string, slide: SlideItem): string | null {
+  return slide.videoClip ? `/api/projects/${encodeURIComponent(projectId)}/files/media/${encodeURIComponent(slide.videoClip.fileName)}` : null;
+}
+
+export async function uploadSlideVideoApi(projectId: string, index: number, file: File): Promise<{ project: ProjectData }> {
+  const form = new FormData();
+  form.append('file', file);
+  return parseJsonResponse(await fetch(`/api/projects/${encodeURIComponent(projectId)}/slides/${index}/video`, { method: 'POST', body: form }));
+}
+
+export async function removeSlideVideoApi(projectId: string, index: number): Promise<{ project: ProjectData }> {
+  return parseJsonResponse(await fetch(`/api/projects/${encodeURIComponent(projectId)}/slides/${index}/video`, { method: 'DELETE' }));
+}
+
+export async function muteSlideVideoApi(projectId: string, index: number, muted: boolean): Promise<{ project: ProjectData }> {
+  return parseJsonResponse(await fetch(`/api/projects/${encodeURIComponent(projectId)}/slides/${index}/video`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ muted }) }));
+}
+
+export interface AiKeySettings {
+  source: 'local' | 'environment' | 'none';
+  keys: { id: string; suffix: string }[];
+  count: number;
+}
+export const fetchAiSettings = (): Promise<AiKeySettings> => fetch('/api/settings/ai').then(parseJsonResponse<AiKeySettings>);
+export const addPersonalApiKey = (key: string): Promise<AiKeySettings> => fetch('/api/settings/ai/keys', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) }).then(parseJsonResponse<AiKeySettings>);
+export const removePersonalApiKey = (id: string): Promise<AiKeySettings> => fetch(`/api/settings/ai/keys/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(parseJsonResponse<AiKeySettings>);
+export const testPersonalApiKey = (input: { id: string } | { key: string }): Promise<{ ok: boolean; message: string }> => fetch('/api/settings/ai/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }).then(parseJsonResponse<{ ok: boolean; message: string }>);

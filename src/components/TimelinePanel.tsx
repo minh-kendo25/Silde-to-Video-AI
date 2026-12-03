@@ -1,7 +1,15 @@
-import { useMemo, useRef } from 'react';
-import { Pause, Play, SlidersHorizontal, Volume2 } from 'lucide-react';
+import { useTimelinePointerDrag } from '../hooks/useTimelinePointerDrag';
+import { timelineTimeAtPointer } from '../utils/timelinePointerMath';
+import { AudioTrack, layoutAudioClips } from './AudioTrack';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Film, Pause, Play, SlidersHorizontal, Volume2, ZoomIn, ZoomOut, Scan } from 'lucide-react';
 import {
   formatTimecode,
+  freezeAudioPlacements,
+  type AudioEdit,
+  getSlidePresentationDuration,
+  MIN_SLIDE_DURATION,
+  MAX_SLIDE_DURATION,
   type ProjectData,
   type TransitionType,
   type VideoSettings,
@@ -18,9 +26,11 @@ interface TimelinePanelProps {
   onSeekTime: (time: number) => void;
   onTogglePlay: () => void;
   onUpdateVideoSettings: (patch: Partial<VideoSettings>) => void;
+  onSetAudioEdit: (index: number, edit: AudioEdit | null) => Promise<void>;
+  onSetDuration: (index: number, duration: number | null) => Promise<void>;
 }
 
-const PX_PER_SECOND = 38;
+
 
 export function TimelinePanel({
   project,
@@ -31,41 +41,102 @@ export function TimelinePanel({
   onSeekTime,
   onTogglePlay,
   onUpdateVideoSettings,
+  onSetDuration,
+  onSetAudioEdit,
 }: TimelinePanelProps) {
+  const [pxPerSecond, setPxPerSecond] = useState(12);
+  const [panelHeight, setPanelHeight] = useState(238);
+  const [showSettings, setShowSettings] = useState(false);
+  const heightDrag = useRef<{ y: number; height: number } | null>(null);
+  const [resizing, setResizing] = useState<{ index: number; duration: number } | null>(null);
+  const [savingIndex, setSavingIndex] = useState<number | null>(null);
+  const [resizeError, setResizeError] = useState('');
+  const scrollRef = useRef<HTMLDivElement>(null);
   const trackAreaRef = useRef<HTMLDivElement>(null);
+  const pointer = useTimelinePointerDrag(scrollRef);
 
-  const { segments, totalDuration } = useMemo(() => buildTimelineSegments(project), [project]);
+  const { segments, totalDuration } = useMemo(() => {
+    if (!resizing) return buildTimelineSegments(project);
+    const copy = { ...project, slides: project.slides.map(slide => ({ ...slide })) };
+    freezeAudioPlacements(copy);
+    copy.slides = copy.slides.map(slide => slide.index === resizing.index ? { ...slide, durationOverride: resizing.duration } : slide);
+    return buildTimelineSegments(copy);
+  }, [project, resizing]);
+  const audioHeight = useMemo(() => layoutAudioClips(segments).height, [segments]);
 
-  const timelineWidth = Math.max(720, Math.ceil(totalDuration * PX_PER_SECOND) + 60);
+  const clampDuration = (value: number) => Math.min(MAX_SLIDE_DURATION, Math.max(MIN_SLIDE_DURATION, Math.round(value * 1000) / 1000));
+  async function commitDuration(index: number, duration: number) {
+    setSavingIndex(index); setResizeError('');
+    try { await onSetDuration(index, duration); }
+    catch (err) { setResizeError(err instanceof Error ? err.message : 'Không lưu được thời lượng.'); }
+    finally { setSavingIndex(null); setResizing(null); }
+  }
+
+  const timelineWidth = Math.max(720, Math.ceil(totalDuration * pxPerSecond) + 60);
 
   const rulerTicks = useMemo(() => {
-    const step = totalDuration > 180 ? 15 : totalDuration > 60 ? 10 : 5;
+    const step = [1, 2, 5, 10, 15, 30, 60, 120, 300].find(s => s * pxPerSecond >= 82) || 600;
     const ticks: number[] = [];
     for (let t = 0; t <= Math.ceil(totalDuration); t += step) {
       ticks.push(t);
     }
     return ticks;
-  }, [totalDuration]);
+  }, [totalDuration, pxPerSecond]);
 
-  function handleTimelineClick(e: React.MouseEvent<HTMLDivElement>) {
-    const container = trackAreaRef.current;
-    if (!container) return;
-    const rect = container.getBoundingClientRect();
-    const clickX = e.clientX - rect.left;
-    const targetTime = Math.min(totalDuration, Math.max(0, clickX / PX_PER_SECOND));
-    onSeekTime(targetTime);
-
-    const hit = segments.find((s) => targetTime >= s.startTime && targetTime <= s.endTime);
-    if (hit) {
-      onSelectSlide(hit.slide.index);
-    }
+  function seekAtPointer(clientX: number) {
+    const viewport = scrollRef.current;
+    if (!viewport) return;
+    const time = timelineTimeAtPointer(clientX, viewport.getBoundingClientRect().left, viewport.scrollLeft, pxPerSecond, totalDuration);
+    const hit = segments.find(s => time >= s.startTime && time < s.endTime) || segments.at(-1);
+    if (hit) onSelectSlide(hit.slide.index);
+    onSeekTime(time);
   }
-
-  const playheadLeft = Math.min(totalDuration, Math.max(0, currentTime)) * PX_PER_SECOND;
+  function beginScrub(e: React.PointerEvent<HTMLElement>, grabHead = false) {
+    if (e.button !== 0 || !e.isPrimary || pointer.activeRef.current) return;
+    const viewport = scrollRef.current;
+    if (!viewport) return;
+    if (isPlaying) onTogglePlay();
+    const offset = grabHead ? e.clientX - (viewport.getBoundingClientRect().left + currentTime * pxPerSecond - viewport.scrollLeft) : 0;
+    seekAtPointer(e.clientX - offset);
+    pointer.start(e, { cursor: 'grabbing', onMove: m => seekAtPointer(m.clientX - offset), onEnd: m => seekAtPointer(m.clientX - offset) });
+  }
+  function beginResize(e: React.PointerEvent<HTMLElement>, segment: typeof segments[number]) {
+    if (savingIndex !== null || e.button !== 0 || !e.isPrimary) return;
+    if (isPlaying) onTogglePlay();
+    onSelectSlide(segment.slide.index); setResizeError('');
+    const original = getSlidePresentationDuration(segment.slide, project.videoSettings);
+    let duration = original;
+    pointer.start(e, {
+      onMove: m => { duration = clampDuration(original + m.delta / pxPerSecond); setResizing({ index: segment.slide.index, duration }); },
+      onEnd: () => { if (Math.abs(duration - original) < .001) setResizing(null); else void commitDuration(segment.slide.index, duration); },
+      onCancel: () => setResizing(null),
+    });
+  }
+  function handleTimelineClick(e: React.MouseEvent<HTMLDivElement>) {
+    if (isPlaying) onTogglePlay();
+    seekAtPointer(e.clientX);
+  }
+  const playheadLeft = Math.min(totalDuration, Math.max(0, currentTime)) * pxPerSecond;
   const settings = project.videoSettings;
+  // Playback follows the viewport edge. Manual gestures scroll themselves without recentering.
+  useEffect(() => {
+    const viewport = scrollRef.current;
+    if (!viewport || !isPlaying || pointer.activeRef.current) return;
+    if (playheadLeft > viewport.scrollLeft + viewport.clientWidth - 40) viewport.scrollLeft = playheadLeft - viewport.clientWidth + 40;
+    else if (playheadLeft < viewport.scrollLeft) viewport.scrollLeft = Math.max(0, playheadLeft - 40);
+  }, [playheadLeft, isPlaying]);
+  useEffect(() => {
+    const viewport = scrollRef.current;
+    if (!viewport || isPlaying || pointer.activeRef.current) return;
+    const selected = segments.find(s => s.slide.index === selectedIndex);
+    if (!selected) return;
+    const x = selected.startTime * pxPerSecond;
+    if (x < viewport.scrollLeft || x > viewport.scrollLeft + viewport.clientWidth) viewport.scrollLeft = Math.max(0, x - viewport.clientWidth * .25);
+  }, [selectedIndex]);
 
   return (
-    <section className="h-[196px] shrink-0 border-t border-slate-200 dark:border-[#243044] bg-white dark:bg-[#121824] flex flex-col select-none">
+    <section aria-label="Timeline biên tập" style={{ height: panelHeight }} className="shrink-0 border-t border-slate-200 dark:border-[#243044] bg-white dark:bg-[#121824] flex flex-col select-none">
+      <div role="separator" aria-label="Chiều cao timeline" aria-orientation="horizontal" aria-valuenow={panelHeight} tabIndex={0} className="studio-timeline-resize" onKeyDown={e => { if (e.key === 'ArrowUp') setPanelHeight(v => Math.min(460, v + 20)); if (e.key === 'ArrowDown') setPanelHeight(v => Math.max(180, v - 20)); }} onPointerDown={e => { heightDrag.current = { y: e.clientY, height: panelHeight }; e.currentTarget.setPointerCapture(e.pointerId); }} onPointerMove={e => { if (heightDrag.current) setPanelHeight(Math.min(460, Math.max(180, heightDrag.current.height + heightDrag.current.y - e.clientY))); }} onPointerUp={() => { heightDrag.current = null; }} onPointerCancel={() => { heightDrag.current = null; }}><span /></div>
       {/* Timeline Control Strip */}
       <div className="h-10 px-4 border-b border-slate-200 dark:border-[#243044] flex items-center justify-between gap-4 shrink-0 overflow-x-auto no-scrollbar">
         <div className="flex items-center gap-3 shrink-0">
@@ -87,8 +158,15 @@ export function TimelinePanel({
           </div>
         </div>
 
-        {/* Inline Video Timing & Transition Quick Controls */}
-        <div className="flex items-center gap-4 text-[11px] text-slate-600 dark:text-slate-300 shrink-0">
+        <div className="flex items-center gap-2 text-xs">
+          <button className="studio-icon" aria-label="Thu nhỏ timeline" onClick={() => setPxPerSecond(v => Math.max(.5, v / 1.4))}><ZoomOut size={15} /></button>
+          <input type="range" aria-label="Độ phóng đại timeline" min={.5} max={80} step={.5} value={pxPerSecond} onChange={e => setPxPerSecond(Number(e.target.value))} className="w-24 accent-cyan-400" />
+          <button className="studio-icon" aria-label="Phóng to timeline" onClick={() => setPxPerSecond(v => Math.min(80, v * 1.4))}><ZoomIn size={15} /></button>
+          <button className="studio-secondary" title="Vừa toàn bộ timeline" onClick={() => setPxPerSecond(Math.max(.5, Math.min(80, ((scrollRef.current?.clientWidth || 800) - 60) / Math.max(1, totalDuration))))}><Scan size={14} /><span>Vừa khung</span></button>
+          <button className={`studio-icon ${showSettings ? 'text-cyan-500' : ''}`} aria-label="Tùy chọn timeline" aria-expanded={showSettings} onClick={() => setShowSettings(v => !v)}><SlidersHorizontal size={16} /></button>
+        </div>
+      </div>
+      {showSettings && <div className="flex items-center gap-4 px-4 py-2 text-[11px] text-slate-600 dark:text-slate-300 shrink-0 overflow-x-auto border-b border-slate-200 dark:border-white/10">
           <div className="flex items-center gap-1.5">
             <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
             <label htmlFor="tl-transition" className="text-slate-500 dark:text-slate-400">
@@ -174,9 +252,9 @@ export function TimelinePanel({
             />
             <span className="text-slate-400">s</span>
           </div>
-        </div>
-      </div>
+      </div>}
 
+      {resizeError && <p role="alert" className="px-4 py-1 text-xs text-red-500">{resizeError}</p>}
       {/* Multi-Track Scrollable Timeline */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Track Labels Column */}
@@ -194,20 +272,21 @@ export function TimelinePanel({
         </div>
 
         {/* Scrollable Tracks Canvas */}
-        <div className="flex-1 overflow-x-auto overflow-y-hidden bg-slate-50/30 dark:bg-[#0B0F17]">
+        <div ref={scrollRef} data-testid="timeline-viewport" className="flex-1 overflow-auto bg-slate-50/30 dark:bg-[#0B0F17]">
           <div
             ref={trackAreaRef}
             onClick={handleTimelineClick}
+            onClickCapture={e => { if (pointer.suppressClick()) { e.preventDefault(); e.stopPropagation(); } }}
             className="relative h-full cursor-pointer"
-            style={{ width: `${timelineWidth}px` }}
+            style={{ width: `${timelineWidth}px`, minHeight: 90 + audioHeight }}
           >
             {/* Timecode Ruler */}
-            <div className="h-6 border-b border-slate-200 dark:border-[#1E293B] relative">
+            <div aria-label="Thước thời gian" className="h-6 border-b border-slate-200 dark:border-[#1E293B] relative touch-none cursor-ew-resize" onPointerDown={e => beginScrub(e)}>
               {rulerTicks.map((t) => (
                 <div
                   key={t}
                   className="absolute top-0 bottom-0 border-l border-slate-200 dark:border-[#243044] pl-1 flex items-center font-mono-tabular text-[10px] text-slate-400 dark:text-slate-500"
-                  style={{ left: `${t * PX_PER_SECOND}px` }}
+                  style={{ left: `${t * pxPerSecond}px` }}
                 >
                   {formatTimecode(t)}
                 </div>
@@ -217,8 +296,8 @@ export function TimelinePanel({
             {/* Track 1: Slide Visual Blocks */}
             <div className="h-[64px] border-b border-slate-200 dark:border-[#1E293B] relative">
               {segments.map((seg, i) => {
-                const left = seg.startTime * PX_PER_SECOND;
-                const width = Math.max(44, seg.duration * PX_PER_SECOND - 2);
+                const left = seg.startTime * pxPerSecond;
+                const width = Math.max(1, seg.duration * pxPerSecond - 1);
                 const isSelected = seg.slide.index === selectedIndex;
 
                 return (
@@ -252,6 +331,32 @@ export function TimelinePanel({
                       </div>
                     </div>
 
+                    {seg.slide.videoClip && <button
+                      type="button"
+                      title={`Phát video: ${seg.slide.videoClip.originalName}`}
+                      aria-label={`Phát video demo slide ${seg.slide.index}`}
+                      onClick={e => { e.stopPropagation(); onSelectSlide(seg.slide.index); onSeekTime(seg.clipStart); }}
+                      className="absolute inset-y-0 right-0 flex items-center gap-2 px-3 bg-violet-500/20 border-l border-violet-400/60 text-xs text-violet-700 dark:text-violet-200"
+                      style={{ width: `${seg.slide.videoClip.duration / seg.duration * 100}%` }}>
+                      <Film className="w-4 h-4 shrink-0" /><span className="truncate">Video demo · {formatTimecode(seg.slide.videoClip.duration)}</span>
+                    </button>}
+                    <button
+                      type="button" role="slider" aria-label={`Đổi thời lượng slide ${seg.slide.index}`}
+                      aria-valuemin={MIN_SLIDE_DURATION} aria-valuemax={MAX_SLIDE_DURATION} aria-valuenow={getSlidePresentationDuration(seg.slide, settings)}
+                      title={`Kéo để đổi thời lượng slide: ${getSlidePresentationDuration(seg.slide, settings).toFixed(1)} giây`}
+                      disabled={savingIndex !== null}
+                      onClick={e => e.stopPropagation()}
+                      onPointerDown={e => beginResize(e, seg)}
+                      onKeyDown={e => {
+                        const delta = e.key === 'ArrowLeft' ? -0.5 : e.key === 'ArrowRight' ? 0.5 : 0;
+                        if (!delta) return;
+                        e.preventDefault(); e.stopPropagation();
+                        void commitDuration(seg.slide.index, clampDuration(getSlidePresentationDuration(seg.slide, settings) + delta));
+                      }}
+                      className="absolute inset-y-0 w-3 z-20 cursor-ew-resize touch-none flex items-center justify-center bg-blue-500/70 hover:bg-blue-400 focus:bg-blue-400 focus:outline-2 focus:outline-white disabled:cursor-wait"
+                      style={{ left: `calc(${getSlidePresentationDuration(seg.slide, settings) / seg.duration * 100}% - 12px)` }}>
+                      <span className="h-5 w-1 border-x border-white/90" />
+                    </button>
                     {/* Transition boundary marker */}
                     {i > 0 && settings.transition !== 'none' && (
                       <div
@@ -264,52 +369,23 @@ export function TimelinePanel({
               })}
             </div>
 
-            {/* Track 2: Audio WAV Blocks */}
-            <div className="h-[64px] relative">
-              {segments.map((seg) => {
-                const hasAudio = Boolean(seg.slide.audioFile && seg.slide.audioDuration);
-                const left = (hasAudio ? seg.audioStart : seg.startTime) * PX_PER_SECOND;
-                const dur = hasAudio ? seg.slide.audioDuration || 0 : seg.duration;
-                const width = Math.max(24, dur * PX_PER_SECOND - 2);
+            {/* Track 2: Independent narration clips */}
+            <AudioTrack segments={segments} pixelsPerSecond={pxPerSecond} viewport={scrollRef} playing={isPlaying} onPause={onTogglePlay} onChange={onSetAudioEdit} onSeek={onSeekTime} />
 
-                const barColor = !hasAudio
-                  ? 'border-dashed border-slate-300 dark:border-[#243044] bg-slate-100/60 dark:bg-[#111722] text-slate-400 dark:text-slate-500'
-                  : seg.slide.audioStatus === 'stale'
-                    ? 'border-amber-500/70 bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                    : seg.slide.audioStatus === 'error'
-                      ? 'border-red-500/70 bg-red-500/15 text-red-700 dark:text-red-300'
-                      : 'border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300';
-
-                return (
-                  <div
-                    key={`aud_${seg.slide.id}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onSelectSlide(seg.slide.index);
-                      onSeekTime(seg.startTime);
-                    }}
-                    className={`absolute top-2.5 bottom-2.5 rounded border px-2 flex items-center justify-between gap-1 text-[10px] font-mono-tabular overflow-hidden ${barColor}`}
-                    style={{ left: `${left}px`, width: `${width}px` }}
-                  >
-                    <span className="truncate">
-                      {hasAudio ? seg.slide.audioFile : 'Im lặng'}
-                    </span>
-                    {hasAudio && seg.slide.audioDuration && (
-                      <span className="shrink-0 opacity-80">
-                        {seg.slide.audioDuration.toFixed(1)}s
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Vertical Playhead */}
-            <div
-              className="absolute top-0 bottom-0 w-px bg-blue-500 pointer-events-none z-20"
-              style={{ left: `${playheadLeft}px` }}
-            >
-              <div className="w-2.5 h-2.5 -ml-[4.5px] bg-blue-500 rounded-b-xs" />
+            {/* A wide ruler handle captures the pointer; the line never blocks clip edges. */}
+            <div className="absolute top-0 bottom-0 w-px bg-blue-500 pointer-events-none z-30" style={{ left: `${playheadLeft}px` }}>
+              <button type="button" role="slider" aria-label="Vạch thời gian" aria-valuemin={0} aria-valuemax={totalDuration} aria-valuenow={currentTime} aria-valuetext={formatTimecode(currentTime)}
+                title={`Kéo để xem: ${formatTimecode(currentTime)}`}
+                onPointerDown={e => beginScrub(e, true)} onClick={e => e.stopPropagation()}
+                onKeyDown={e => {
+                  const step = e.shiftKey ? 1 : 1 / 30;
+                  const time = e.key === 'Home' ? 0 : e.key === 'End' ? totalDuration : e.key === 'ArrowLeft' ? Math.max(0, currentTime - step) : e.key === 'ArrowRight' ? Math.min(totalDuration, currentTime + step) : null;
+                  if (time === null) return;
+                  e.preventDefault(); e.stopPropagation(); if (isPlaying) onTogglePlay(); onSeekTime(time);
+                }}
+                className="absolute -left-3 top-0 w-6 h-6 pointer-events-auto touch-none cursor-grab active:cursor-grabbing flex justify-center items-start focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400">
+                <span className="w-3 h-3 rounded-b bg-blue-500 border border-blue-300 shadow-sm" />
+              </button>
             </div>
           </div>
         </div>

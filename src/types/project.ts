@@ -56,6 +56,8 @@ export interface SlideSceneElement {
   bbox: { x: number; y: number; w: number; h: number };
   svgMarkup: string;
   imageFile?: string; // Transparent PNG exported natively by PowerPoint
+  imageBounds?: { x: number; y: number; w: number; h: number }; // Raster bounds, independent of animation pivot
+  nativeBuild?: boolean; // Cumulative native PowerPoint frame: fade only, in build order
   animation: ElementAnimation;
 }
 
@@ -66,6 +68,9 @@ export interface SlideScene {
   backgroundSvg: string;
   backgroundImageFile?: string; // Clean background PNG exported natively by PowerPoint
   renderSource?: 'ooxml' | 'powerpoint-layers';
+  renderVersion?: number;
+  renderWarning?: string;
+  missingFonts?: string[];
   elements: SlideSceneElement[];
   choreographedBy?: 'auto' | 'ai' | 'manual';
 }
@@ -80,7 +85,26 @@ export interface VideoSettings {
   motionPreset?: MotionPreset; // default: 'smooth'
 }
 
+export interface SlideVideoClip {
+  fileName: string;
+  originalName: string;
+  duration: number;
+  width: number;
+  height: number;
+  hasAudio: boolean;
+  muted: boolean;
+}
+
+export interface AudioEdit {
+  timelineStart: number; // Absolute seconds on the project timeline.
+  trimStart: number; // Source seconds, inclusive.
+  trimEnd: number; // Source seconds, exclusive.
+}
+
 export interface SlideItem {
+  audioEdit?: AudioEdit;
+  durationOverride?: number; // Seconds for slide presentation, before any demo clip.
+  videoClip?: SlideVideoClip; // Plays after the visual slide presentation; narration is independent.
   id: string;
   index: number; // 1-based
   title: string;
@@ -99,6 +123,46 @@ export interface SlideItem {
   audioGeneratedAt?: number;
   audioSourceNotes?: string; // notes snapshot when audio was generated
   audioError?: string;
+  textEdits?: Record<string, TextBoxEdit>;
+  visualOverride?: boolean;
+  textEditor?: {
+    backgroundFile: string;
+    nativeFiles: Record<string, string>;
+    nativeBoxes: EditableTextBox[];
+    snapshotFiles?: Record<string, string>;
+    snapshotSignatures?: Record<string, string>;
+  };
+}
+
+export interface TextBoxEdit {
+  text?: string;
+  fontFamily?: string;
+  fontSize?: number; // points
+  color?: string;
+  bold?: boolean;
+  italic?: boolean;
+  opacity?: number;
+  wordWrap?: boolean;
+  width?: number; // canvas pixels; preserves horizontal center
+  height?: number;
+  alignment?: 'left' | 'center' | 'right';
+  x?: number;
+  y?: number;
+}
+
+export interface EditableTextBox {
+  id: string;
+  name: string;
+  text: string;
+  bbox: { x: number; y: number; w: number; h: number };
+  style: Required<Omit<TextBoxEdit, 'text' | 'width' | 'height' | 'x' | 'y'>>;
+  mixedStyle: boolean;
+  edited: boolean;
+  pointScale?: number;
+  insets?: { left: number; right: number; top: number; bottom: number };
+  lineHeight?: number;
+  verticalAnchor?: 'top' | 'middle' | 'bottom';
+  rasterFile?: string;
 }
 
 export type RenderEngine = 'powerpoint' | 'libreoffice' | 'ooxml' | 'pdf';
@@ -118,6 +182,7 @@ export interface ProjectData {
   lastExportFile?: string;
   lastExportAt?: number;
   lastExportResolution?: VideoResolution;
+  editedSourceFile?: string;
 }
 
 export interface ProjectSummary {
@@ -294,41 +359,96 @@ export const DEFAULT_VIDEO_SETTINGS: VideoSettings = {
   transition: 'fade',
   transitionDuration: 0.5,
   resolution: '1080p',
-  motionPreset: 'designer',
+  motionPreset: 'smooth',
 };
 
 export function padSlideNumber(index: number): string {
   return String(index).padStart(3, '0');
 }
 
-export function getSlideEffectiveDuration(slide: SlideItem, settings: VideoSettings): number {
+export const MIN_SLIDE_DURATION = 0.5;
+export const MAX_SLIDE_DURATION = 600;
+
+export function getSlideAutomaticDuration(slide: SlideItem, settings: VideoSettings): number {
   if (slide.audioFile && slide.audioDuration && slide.audioDuration > 0) {
     return Math.max(0.5, settings.preDelay + slide.audioDuration + settings.postDelay);
   }
   return Math.max(1.0, settings.silentSlideDuration);
 }
 
-export function getTimelineTotalDuration(slides: SlideItem[], settings: VideoSettings): number {
-  if (slides.length === 0) return 0;
-  let total = 0;
-  const transitionOverlap =
-    settings.transition === 'none' ? 0 : Math.max(0, settings.transitionDuration);
-  for (let i = 0; i < slides.length; i++) {
-    const dur = getSlideEffectiveDuration(slides[i], settings);
-    total += dur;
-    if (i > 0 && transitionOverlap > 0) {
-      const prevDur = getSlideEffectiveDuration(slides[i - 1], settings);
-      const effectiveOverlap = Math.min(transitionOverlap, prevDur * 0.4, dur * 0.4);
-      total -= effectiveOverlap;
+export function getSlidePresentationDuration(slide: SlideItem, settings: VideoSettings): number {
+  const value = slide.durationOverride;
+  return typeof value === 'number' && Number.isFinite(value) && value >= MIN_SLIDE_DURATION && value <= MAX_SLIDE_DURATION
+    ? value : getSlideAutomaticDuration(slide, settings);
+}
+
+export function getSlideEffectiveDuration(slide: SlideItem, settings: VideoSettings): number {
+  return getSlidePresentationDuration(slide, settings) + (slide.videoClip?.duration || 0);
+}
+
+export interface TimelineSegment {
+  slide: SlideItem;
+  startTime: number;
+  endTime: number;
+  duration: number;
+  clipStart: number;
+  audioStart: number;
+  audioEnd: number;
+  audioSourceStart: number;
+  audioSourceEnd: number;
+}
+export const MIN_AUDIO_DURATION = 0.1;
+export const MAX_AUDIO_START = 86400;
+
+export function getAudioEdit(slide: SlideItem, defaultStart: number): AudioEdit | null {
+  if (!slide.audioFile || !slide.audioDuration || slide.audioDuration <= 0) return null;
+  const sourceDuration = slide.audioDuration;
+  const edit = slide.audioEdit;
+  if (edit && Number.isFinite(edit.timelineStart) && edit.timelineStart >= 0 && edit.timelineStart <= MAX_AUDIO_START &&
+    Number.isFinite(edit.trimStart) && Number.isFinite(edit.trimEnd) && edit.trimStart >= 0 &&
+    edit.trimEnd <= sourceDuration + 0.001 && edit.trimEnd - edit.trimStart >= Math.min(MIN_AUDIO_DURATION, sourceDuration) - 0.001) {
+    return { ...edit, trimEnd: Math.min(edit.trimEnd, sourceDuration) };
+  }
+  return { timelineStart: defaultStart, trimStart: 0, trimEnd: sourceDuration };
+}
+
+export function buildProjectTimeline(slides: SlideItem[], settings: VideoSettings): { segments: TimelineSegment[]; totalDuration: number; visualDuration: number } {
+  const segments: TimelineSegment[] = [];
+  let cursor = 0;
+  for (const slide of slides) {
+    const duration = getSlideEffectiveDuration(slide, settings);
+    const previous = segments.at(-1);
+    if (previous && settings.transition !== 'none') cursor -= Math.min(Math.max(0, settings.transitionDuration), previous.duration * 0.4, duration * 0.4);
+    const startTime = Math.max(0, cursor);
+    const audio = getAudioEdit(slide, startTime + settings.preDelay);
+    segments.push({ slide, startTime, endTime: startTime + duration, duration,
+      clipStart: startTime + getSlidePresentationDuration(slide, settings),
+      audioStart: audio?.timelineStart ?? startTime,
+      audioEnd: audio ? audio.timelineStart + audio.trimEnd - audio.trimStart : startTime,
+      audioSourceStart: audio?.trimStart ?? 0, audioSourceEnd: audio?.trimEnd ?? 0,
+    });
+    cursor = startTime + duration;
+  }
+  return { segments, visualDuration: cursor, totalDuration: Math.max(cursor, ...segments.map(s => s.audioEnd), 0) };
+}
+
+// Freeze existing narration positions before any visual edit; slide resizing never trims voice.
+export function freezeAudioPlacements(project: ProjectData): void {
+  for (const segment of buildProjectTimeline(project.slides, project.videoSettings).segments) {
+    if (segment.slide.audioFile && segment.slide.audioDuration) {
+      segment.slide.audioEdit = { timelineStart: segment.audioStart, trimStart: segment.audioSourceStart, trimEnd: segment.audioSourceEnd };
     }
   }
-  return Math.max(0, total);
+}
+
+export function getTimelineTotalDuration(slides: SlideItem[], settings: VideoSettings): number {
+  return buildProjectTimeline(slides, settings).totalDuration;
 }
 
 export function formatTimecode(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '00:00.0';
   const mins = Math.floor(seconds / 60);
   const secs = Math.floor(seconds % 60);
-  const tenths = Math.floor((seconds % 1) * 10);
+  const tenths = Math.floor((seconds % 1) * 10 + 1e-6);
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
 }

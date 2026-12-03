@@ -1,3 +1,4 @@
+import { registerAiSettingsRoutes } from './server/aiSettingsRoutes.ts';
 import 'dotenv/config';
 import crypto from 'crypto';
 import express from 'express';
@@ -7,6 +8,12 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import {
   padSlideNumber,
+  freezeAudioPlacements,
+  MAX_AUDIO_START,
+  MIN_AUDIO_DURATION,
+  type AudioEdit,
+  MIN_SLIDE_DURATION,
+  MAX_SLIDE_DURATION,
   type ElementAnimation,
   type MotionPreset,
   type ProjectData,
@@ -31,6 +38,7 @@ import {
   deleteProject,
   ensureDataRoots,
   getAudioDir,
+  getMediaDir,
   getExportsDir,
   getSlidesDir,
   getUploadsDir,
@@ -40,6 +48,9 @@ import {
   saveProject,
 } from './server/storage.ts';
 import { createAudioZipBuffer, generateSlideAudio } from './server/ttsService.ts';
+import { getProjectTextBoxes, updateProjectTextBox } from './server/textEditService.ts';
+import { attachSlideVideo, updateSlideVideo } from './server/slideVideoService.ts';
+import { getLiveTextEditor, saveLiveText } from './server/liveTextService.ts';
 import {
   getExportJob,
   startFullVideoExport,
@@ -58,6 +69,8 @@ const upload = multer({
     fileSize: 150 * 1024 * 1024, // 150MB max for large PPTX/PDF decks
   },
 });
+
+const videoUpload = multer({ dest: getUploadsDir(), limits: { fileSize: 150 * 1024 * 1024, files: 1 } });
 
 interface UploadSession {
   id: string;
@@ -82,7 +95,8 @@ const importJobs = new Map<string, ImportJobState>();
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '10mb' }));
+  app.use(express.json({ limit: '24mb' }));
+  registerAiSettingsRoutes(app);
 
   // Health & host tool capabilities
   app.get('/api/health', async (_req, res) => {
@@ -307,6 +321,7 @@ async function startServer() {
         };
       }
       if (videoSettings && typeof videoSettings === 'object') {
+        freezeAudioPlacements(project);
         project.videoSettings = {
           ...project.videoSettings,
           ...videoSettings,
@@ -328,6 +343,31 @@ async function startServer() {
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể cập nhật dự án.' });
     }
+  });
+
+  app.get('/api/projects/:id/slides/:index/live-text', async (req, res) => {
+    try {
+      const project = loadProject(assertValidProjectId(req.params.id));
+      if (!project) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+      res.json(await getLiveTextEditor(project, Number(req.params.index)));
+    } catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể mở trình chỉnh chữ.' }); }
+  });
+  app.put('/api/projects/:id/slides/:index/live-text', async (req, res) => {
+    try { res.json(await saveLiveText(assertValidProjectId(req.params.id), Number(req.params.index), req.body)); }
+    catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể lưu chữ.' }); }
+  });
+
+  app.get('/api/projects/:id/slides/:index/textboxes', async (req, res) => {
+    try {
+      const project = loadProject(assertValidProjectId(req.params.id));
+      if (!project) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+      res.json(await getProjectTextBoxes(project, Number(req.params.index)));
+    } catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể đọc ô chữ.' }); }
+  });
+  app.patch('/api/projects/:id/slides/:index/textboxes/:shapeId', async (req, res) => {
+    try {
+      res.json(await updateProjectTextBox(assertValidProjectId(req.params.id), Number(req.params.index), req.params.shapeId, req.body?.reset === true ? null : req.body));
+    } catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể sửa chữ.' }); }
   });
 
   // Get animated SVG scene for a slide
@@ -442,6 +482,39 @@ async function startServer() {
     }
   });
 
+  // Videos are stored locally per project and appended after each slide's narration.
+  app.post('/api/projects/:id/slides/:index/video', videoUpload.single('file'), async (req, res) => {
+    try {
+      if (!req.file) return res.status(400).json({ error: 'Vui lòng chọn video.' });
+      const id = assertValidProjectId(req.params.id);
+      const project = loadProject(id);
+      if (!project?.slides.some(slide => slide.index === Number(req.params.index))) return res.status(404).json({ error: 'Không tìm thấy slide.' });
+      const name = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
+      res.json({ project: await attachSlideVideo(id, Number(req.params.index), req.file.path, name) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể thêm video.' });
+    } finally {
+      if (req.file) fs.rmSync(req.file.path, { force: true });
+    }
+  });
+  app.delete('/api/projects/:id/slides/:index/video', (req, res) => {
+    try { res.json({ project: updateSlideVideo(assertValidProjectId(req.params.id), Number(req.params.index), null) }); }
+    catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể gỡ video.' }); }
+  });
+  app.patch('/api/projects/:id/slides/:index/video', (req, res) => {
+    try {
+      if (typeof req.body.muted !== 'boolean') return res.status(400).json({ error: 'Giá trị tắt âm thanh không hợp lệ.' });
+      res.json({ project: updateSlideVideo(assertValidProjectId(req.params.id), Number(req.params.index), req.body.muted) });
+    } catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể lưu video.' }); }
+  });
+  app.get('/api/projects/:id/files/media/:filename', (req, res) => {
+    try {
+      const filePath = resolveSafePath(getMediaDir(assertValidProjectId(req.params.id)), assertValidFilename(req.params.filename));
+      if (!fs.existsSync(filePath)) return res.status(404).end();
+      res.sendFile(filePath); // Express supports HTTP Range for seeking.
+    } catch { res.status(400).end(); }
+  });
+
   // Replace single slide image (PNG/JPG/WebP)
   app.post('/api/projects/:id/slides/:index/image', upload.single('file'), (req, res) => {
     try {
@@ -469,6 +542,7 @@ async function startServer() {
       fs.writeFileSync(outPath, req.file.buffer);
 
       slide.imageFile = fileName;
+      slide.visualOverride = true;
       slide.imageUpdatedAt = Date.now();
       saveProject(project);
       res.json({ slide, project });
@@ -491,11 +565,31 @@ async function startServer() {
         return res.status(404).json({ error: 'Không tìm thấy slide.' });
       }
 
-      const { notes, useCustomVoice, voiceOverride } = req.body as {
+      const { notes, useCustomVoice, voiceOverride, durationOverride } = req.body as {
         notes?: string;
+        durationOverride?: number | null;
         useCustomVoice?: boolean;
         voiceOverride?: VoiceConfig;
       };
+
+      if (Object.prototype.hasOwnProperty.call(req.body, 'audioEdit')) {
+        const edit = req.body.audioEdit as AudioEdit | null;
+        if (!slide.audioFile || !slide.audioDuration) return res.status(400).json({ error: 'Slide chưa có voice để chỉnh.' });
+        if (edit !== null && (!edit || typeof edit !== 'object' || !Number.isFinite(edit.timelineStart) || edit.timelineStart < 0 || edit.timelineStart > MAX_AUDIO_START || !Number.isFinite(edit.trimStart) || !Number.isFinite(edit.trimEnd) || edit.trimStart < 0 || edit.trimEnd > slide.audioDuration + 0.001 || edit.trimEnd - edit.trimStart < Math.min(MIN_AUDIO_DURATION, slide.audioDuration) - 0.001)) {
+          return res.status(400).json({ error: 'Voice chỉ được cắt trong phạm vi file gốc; không thể kéo dài quá điểm kết thúc.' });
+        }
+        freezeAudioPlacements(project);
+        const position = slide.audioEdit!.timelineStart;
+        slide.audioEdit = edit === null ? { timelineStart: position, trimStart: 0, trimEnd: slide.audioDuration } : { timelineStart: edit.timelineStart, trimStart: edit.trimStart, trimEnd: Math.min(edit.trimEnd, slide.audioDuration) };
+      }
+
+      if (Object.prototype.hasOwnProperty.call(req.body, 'durationOverride')) {
+        freezeAudioPlacements(project);
+        if (durationOverride === null) delete slide.durationOverride;
+        else if (typeof durationOverride === 'number' && Number.isFinite(durationOverride) && durationOverride >= MIN_SLIDE_DURATION && durationOverride <= MAX_SLIDE_DURATION) {
+          slide.durationOverride = Math.round(durationOverride * 1000) / 1000;
+        } else return res.status(400).json({ error: `Thời lượng slide phải từ ${MIN_SLIDE_DURATION} đến ${MAX_SLIDE_DURATION} giây.` });
+      }
 
       if (typeof notes === 'string') {
         slide.notes = notes;
@@ -523,6 +617,9 @@ async function startServer() {
         };
       }
 
+      if ('audioEdit' in req.body || 'durationOverride' in req.body) {
+        delete project.lastExportFile; delete project.lastExportAt; delete project.lastExportResolution;
+      }
       saveProject(project);
       res.json({ slide, project });
     } catch (err) {
@@ -568,12 +665,17 @@ async function startServer() {
       // Reload latest project to avoid clobbering concurrent slide note edits
       const freshProject = loadProject(projectId) || project;
       const freshSlide = freshProject.slides.find((s) => s.index === slideIndex) || slide;
+      freezeAudioPlacements(freshProject);
       freshSlide.audioFile = audioFile;
       freshSlide.audioDuration = audioDuration;
       freshSlide.audioStatus = 'ready';
       freshSlide.audioGeneratedAt = Date.now();
       freshSlide.audioSourceNotes = freshSlide.notes;
       freshSlide.audioError = undefined;
+      // A newly generated voice starts untrimmed at its slide's current position.
+      delete freshSlide.audioEdit;
+      freezeAudioPlacements(freshProject);
+      delete freshProject.lastExportFile; delete freshProject.lastExportAt; delete freshProject.lastExportResolution;
       saveProject(freshProject);
 
       res.json({ slide: freshSlide, project: freshProject });
@@ -767,10 +869,12 @@ async function startServer() {
     }
   );
 
+  app.use('/api', (_req, res) => { res.status(404).json({ error: 'Chức năng chưa có trong phiên máy chủ này. Hãy khởi động lại tool rồi thử lại.' }); });
+
   // Mount Vite middleware in dev or serve dist in prod
   if (!IS_PROD) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, ws: process.env.DISABLE_HMR === 'true' ? false : { port: Number(process.env.VITE_WS_PORT || PORT + 21678) } },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -782,7 +886,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  app.listen(PORT, process.env.HOST || '127.0.0.1', () => {
     console.log(`Slide to Video AI server running on http://localhost:${PORT}`);
   });
 }

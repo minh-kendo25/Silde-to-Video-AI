@@ -1,3 +1,9 @@
+import type { ReactNode } from 'react';
+import { STUDIO_TOOLS, type StudioTool } from './WorkspaceRail';
+import { getAudioZipDownloadUrl } from '../services/api';
+import { AudioTimingPanel } from './AudioTimingPanel';
+import { SlideTimingPanel } from './SlideTimingPanel';
+import { SlideVideoPanel } from './SlideVideoPanel';
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -14,6 +20,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import {
+  type AudioEdit,
   LANGUAGE_OPTIONS,
   MOTION_PRESET_OPTIONS,
   PAUSE_OPTIONS,
@@ -31,8 +38,21 @@ import {
   type VoiceName,
 } from '../types/project';
 import { getSlideAudioUrl } from '../services/api';
+import { TextEditorPanel, type TextEditorPanelProps } from './TextEditorPanel';
 
 interface InspectorPanelProps {
+  activeTool: StudioTool;
+  mediaActions: ReactNode;
+  onGenerateAllAudio: (mode: 'pending' | 'all') => void;
+  batchActive: boolean;
+  onOpenApiSettings: () => void;
+  onSetAudioEdit: (index: number, edit: AudioEdit | null) => Promise<void>;
+  onSetDuration: (index: number, duration: number | null) => Promise<void>;
+  onUploadVideo: (index: number, file: File) => Promise<void>;
+  onRemoveVideo: (index: number) => Promise<void>;
+  onMuteVideo: (index: number, muted: boolean) => Promise<void>;
+  onPreviewVideo: (index: number) => void;
+  textEditor: TextEditorPanelProps;
   project: ProjectData;
   slide: SlideItem | null;
   isGeneratingAudio: boolean;
@@ -53,6 +73,9 @@ interface InspectorPanelProps {
 }
 
 export function InspectorPanel({
+  activeTool, mediaActions, onGenerateAllAudio, batchActive, onOpenApiSettings,
+  onUploadVideo, onRemoveVideo, onMuteVideo, onPreviewVideo, onSetDuration, onSetAudioEdit,
+  textEditor,
   project,
   slide,
   isGeneratingAudio,
@@ -84,7 +107,7 @@ export function InspectorPanel({
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
     }
-  }, [slide?.id, slide?.audioGeneratedAt, slide?.audioDuration]);
+  }, [slide?.id, slide?.audioGeneratedAt, slide?.audioDuration, activeTool]);
 
   if (!slide) {
     return (
@@ -127,7 +150,13 @@ export function InspectorPanel({
   }
 
   return (
-    <aside className="w-[356px] shrink-0 border-l border-slate-200 dark:border-[#243044] bg-white dark:bg-[#121824] flex flex-col min-h-0 overflow-y-auto">
+    <aside aria-label="Thuộc tính công cụ" className="studio-inspector w-[340px] shrink-0 border-l border-slate-200 dark:border-white/10 bg-white dark:bg-[#17191d] flex flex-col min-h-0 overflow-y-auto">
+      <header className="sticky top-0 z-10 px-5 py-4 border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#17191d]"><p className="studio-eyebrow">SLIDE {String(slide.index).padStart(2, '0')}</p><h2 className="text-sm font-semibold mt-1.5">{STUDIO_TOOLS.find(t => t.id === activeTool)?.title}</h2><p className="text-[11px] text-slate-500 leading-relaxed mt-1.5">{STUDIO_TOOLS.find(t => t.id === activeTool)?.detail}</p></header>
+      {activeTool === 'slide' && <><SlideTimingPanel key={`${project.id}:${slide.id}`} slide={slide} settings={project.videoSettings} onChange={onSetDuration} /><div className="p-5 space-y-3 text-xs"><div className="flex justify-between text-slate-500"><span>Kích thước</span><span>{project.slideWidth} × {project.slideHeight}</span></div><div className="flex justify-between text-slate-500"><span>Video demo</span><span>{slide.videoClip ? formatTimecode(slide.videoClip.duration) : 'Chưa thêm'}</span></div><p className="text-slate-500 leading-relaxed">Chọn Media để thêm video demo. Chọn Voice để chỉnh lời đọc và cắt track âm thanh độc lập.</p><button className="studio-secondary w-full justify-center" onClick={() => onExportSingleSlide(slide.index)} disabled={isExportingSlide}>Xuất MP4 riêng slide</button></div></>}
+      {activeTool === 'media' && <>{mediaActions}<SlideVideoPanel key={slide.id} project={project} slide={slide} onUpload={onUploadVideo} onRemove={onRemoveVideo} onMute={onMuteVideo} onPreview={onPreviewVideo} /></>}
+      {activeTool === 'text' && <TextEditorPanel {...textEditor} />}
+      {activeTool === 'voice' && <>
+        <div className="p-4 border-b border-slate-200 dark:border-white/10"><button onClick={onOpenApiSettings} className="studio-secondary w-full justify-between"><span>Kết nối Gemini API key</span><span>↗</span></button></div>
       {/* Section 1: Speaker Notes Editor */}
       <section className="p-4 border-b border-slate-200 dark:border-[#243044] space-y-2.5">
         <div className="flex items-center justify-between gap-2">
@@ -186,6 +215,151 @@ export function InspectorPanel({
         )}
       </section>
 
+      {/* Section 3: Audio Generation & Player */}
+      <section className="p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+            Audio Slide · slide_{padSlideNumber(slide.index)}.wav
+          </h3>
+          {slide.audioDuration ? (
+            <span className="font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400">
+              {formatTimecode(slide.audioDuration)}
+            </span>
+          ) : null}
+        </div>
+
+        {/* Primary Generate / Regenerate Audio button */}
+        <button
+          type="button"
+          disabled={isGeneratingAudio || !slide.notes.trim()}
+          onClick={() => onGenerateAudio(slide.index)}
+          className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-md text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+        >
+          {isGeneratingAudio ? (
+            <>
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>Đang tạo giọng đọc AI...</span>
+            </>
+          ) : slide.audioFile ? (
+            <>
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Tạo lại Audio cho Slide {slide.index}</span>
+            </>
+          ) : (
+            <>
+              <Volume2 className="w-3.5 h-3.5" />
+              <span>Tạo Audio cho Slide {slide.index}</span>
+            </>
+          )}
+        </button>
+
+        {slide.audioStatus === 'error' && slide.audioError && (
+          <div className="flex items-start gap-2 p-2.5 rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-[11px] text-red-700 dark:text-red-300">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span>{slide.audioError}</span>
+          </div>
+        )}
+
+        {/* Audio Player when WAV exists */}
+        {audioUrl ? (
+          <div className="rounded-lg border border-slate-200 dark:border-[#243044] bg-slate-50 dark:bg-[#0B0F17] p-3 space-y-2.5">
+            <audio
+              ref={audioRef}
+              src={audioUrl}
+              onTimeUpdate={(e) => setAudioCurrent(e.currentTarget.currentTime)}
+              onLoadedMetadata={(e) => {
+                if (Number.isFinite(e.currentTarget.duration)) {
+                  setAudioTotal(e.currentTarget.duration);
+                }
+              }}
+              onEnded={() => {
+                setAudioPlaying(false);
+                setAudioCurrent(0);
+              }}
+            />
+
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={toggleSlideAudioPlay}
+                className="w-8 h-8 rounded-md bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center shrink-0 transition-colors"
+                aria-label={audioPlaying ? 'Tạm dừng audio' : 'Nghe thử audio'}
+              >
+                {audioPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              </button>
+
+              <div className="flex-1 min-w-0 space-y-1">
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(0.1, audioTotal || slide.audioDuration || 1)}
+                  step={0.05}
+                  value={Math.min(audioCurrent, audioTotal || slide.audioDuration || 1)}
+                  onChange={(e) => {
+                    const val = parseFloat(e.target.value);
+                    setAudioCurrent(val);
+                    if (audioRef.current) audioRef.current.currentTime = val;
+                  }}
+                  className="w-full h-1.5 accent-blue-600 cursor-pointer"
+                />
+                <div className="flex justify-between font-mono-tabular text-[10px] text-slate-500 dark:text-slate-400">
+                  <span>{formatTimecode(audioCurrent)}</span>
+                  <span>{formatTimecode(audioTotal || slide.audioDuration || 0)}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 pt-1 border-t border-slate-200 dark:border-[#1E293B]">
+              {audioDownloadUrl && (
+                <a
+                  href={audioDownloadUrl}
+                  download={slide.audioFile}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded text-[11px] font-medium border border-slate-200 dark:border-[#2B384F] bg-white dark:bg-[#161E2E] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1E293B] transition-colors"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>Tải WAV</span>
+                </a>
+              )}
+              <button
+                type="button"
+                disabled={isExportingSlide}
+                onClick={() => onExportSingleSlide(slide.index)}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded text-[11px] font-medium border border-slate-200 dark:border-[#2B384F] bg-white dark:bg-[#161E2E] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1E293B] disabled:opacity-45 transition-colors"
+              >
+                {isExportingSlide ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Film className="w-3 h-3" />
+                )}
+                <span>Xuất MP4 slide</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-lg border border-dashed border-slate-200 dark:border-[#243044] p-3 text-center space-y-2">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {slide.notes.trim()
+                ? 'Nhấn nút phía trên để tạo file WAV giọng đọc AI cho slide này.'
+                : 'Slide này chưa có ghi chú. Khi xuất video, slide sẽ hiển thị theo thời lượng mặc định không tiếng.'}
+            </p>
+            <button
+              type="button"
+              disabled={isExportingSlide}
+              onClick={() => onExportSingleSlide(slide.index)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-[#2B384F]"
+            >
+              {isExportingSlide ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Film className="w-3 h-3" />
+              )}
+              <span>Xuất MP4 riêng slide này</span>
+            </button>
+          </div>
+        )}
+      </section>
+
+      <details className="border-t border-slate-200 dark:border-white/10"><summary className="px-4 py-3 text-xs font-semibold cursor-pointer">Thiết lập giọng đọc · {activeVoice.voiceName}</summary>
       {/* Section 2: AI Voice Settings (Global vs Per-Slide Override) */}
       <section className="p-4 border-b border-slate-200 dark:border-[#243044] space-y-3">
         <div className="flex items-center justify-between gap-2">
@@ -336,150 +510,11 @@ export function InspectorPanel({
         </div>
       </section>
 
-      {/* Section 3: Audio Generation & Player */}
-      <section className="p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-            Audio Slide · slide_{padSlideNumber(slide.index)}.wav
-          </h3>
-          {slide.audioDuration ? (
-            <span className="font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400">
-              {formatTimecode(slide.audioDuration)}
-            </span>
-          ) : null}
-        </div>
-
-        {/* Primary Generate / Regenerate Audio button */}
-        <button
-          type="button"
-          disabled={isGeneratingAudio || !slide.notes.trim()}
-          onClick={() => onGenerateAudio(slide.index)}
-          className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-md text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
-        >
-          {isGeneratingAudio ? (
-            <>
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>Đang tạo giọng đọc AI...</span>
-            </>
-          ) : slide.audioFile ? (
-            <>
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Tạo lại Audio cho Slide {slide.index}</span>
-            </>
-          ) : (
-            <>
-              <Volume2 className="w-3.5 h-3.5" />
-              <span>Tạo Audio cho Slide {slide.index}</span>
-            </>
-          )}
-        </button>
-
-        {slide.audioStatus === 'error' && slide.audioError && (
-          <div className="flex items-start gap-2 p-2.5 rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-[11px] text-red-700 dark:text-red-300">
-            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-            <span>{slide.audioError}</span>
-          </div>
-        )}
-
-        {/* Audio Player when WAV exists */}
-        {audioUrl ? (
-          <div className="rounded-lg border border-slate-200 dark:border-[#243044] bg-slate-50 dark:bg-[#0B0F17] p-3 space-y-2.5">
-            <audio
-              ref={audioRef}
-              src={audioUrl}
-              onTimeUpdate={(e) => setAudioCurrent(e.currentTarget.currentTime)}
-              onLoadedMetadata={(e) => {
-                if (Number.isFinite(e.currentTarget.duration)) {
-                  setAudioTotal(e.currentTarget.duration);
-                }
-              }}
-              onEnded={() => {
-                setAudioPlaying(false);
-                setAudioCurrent(0);
-              }}
-            />
-
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={toggleSlideAudioPlay}
-                className="w-8 h-8 rounded-md bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center shrink-0 transition-colors"
-                aria-label={audioPlaying ? 'Tạm dừng audio' : 'Nghe thử audio'}
-              >
-                {audioPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              </button>
-
-              <div className="flex-1 min-w-0 space-y-1">
-                <input
-                  type="range"
-                  min={0}
-                  max={Math.max(0.1, audioTotal || slide.audioDuration || 1)}
-                  step={0.05}
-                  value={Math.min(audioCurrent, audioTotal || slide.audioDuration || 1)}
-                  onChange={(e) => {
-                    const val = parseFloat(e.target.value);
-                    setAudioCurrent(val);
-                    if (audioRef.current) audioRef.current.currentTime = val;
-                  }}
-                  className="w-full h-1.5 accent-blue-600 cursor-pointer"
-                />
-                <div className="flex justify-between font-mono-tabular text-[10px] text-slate-500 dark:text-slate-400">
-                  <span>{formatTimecode(audioCurrent)}</span>
-                  <span>{formatTimecode(audioTotal || slide.audioDuration || 0)}</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 pt-1 border-t border-slate-200 dark:border-[#1E293B]">
-              {audioDownloadUrl && (
-                <a
-                  href={audioDownloadUrl}
-                  download={slide.audioFile}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded text-[11px] font-medium border border-slate-200 dark:border-[#2B384F] bg-white dark:bg-[#161E2E] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1E293B] transition-colors"
-                >
-                  <Download className="w-3 h-3" />
-                  <span>Tải WAV</span>
-                </a>
-              )}
-              <button
-                type="button"
-                disabled={isExportingSlide}
-                onClick={() => onExportSingleSlide(slide.index)}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded text-[11px] font-medium border border-slate-200 dark:border-[#2B384F] bg-white dark:bg-[#161E2E] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1E293B] disabled:opacity-45 transition-colors"
-              >
-                {isExportingSlide ? (
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                ) : (
-                  <Film className="w-3 h-3" />
-                )}
-                <span>Xuất MP4 slide</span>
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="rounded-lg border border-dashed border-slate-200 dark:border-[#243044] p-3 text-center space-y-2">
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              {slide.notes.trim()
-                ? 'Nhấn nút phía trên để tạo file WAV giọng đọc AI cho slide này.'
-                : 'Slide này chưa có ghi chú. Khi xuất video, slide sẽ hiển thị theo thời lượng mặc định không tiếng.'}
-            </p>
-            <button
-              type="button"
-              disabled={isExportingSlide}
-              onClick={() => onExportSingleSlide(slide.index)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-[#2B384F]"
-            >
-              {isExportingSlide ? (
-                <Loader2 className="w-3 h-3 animate-spin" />
-              ) : (
-                <Film className="w-3 h-3" />
-              )}
-              <span>Xuất MP4 riêng slide này</span>
-            </button>
-          </div>
-        )}
-      </section>
-
+      </details>
+      <details className="border-t border-slate-200 dark:border-white/10"><summary className="px-4 py-3 text-xs font-semibold cursor-pointer">Vị trí và cắt track voice</summary><AudioTimingPanel key={`audio:${project.id}:${slide.id}`} project={project} slide={slide} onChange={onSetAudioEdit} /></details>
+      <section className="p-4 space-y-3 border-t border-slate-200 dark:border-white/10"><h3 className="text-xs font-semibold">Cả bài thuyết trình</h3><button className="studio-secondary w-full justify-center" disabled={batchActive || !project.slides.some(s => s.notes.trim() && s.audioStatus !== 'ready')} onClick={() => onGenerateAllAudio('pending')}>Tạo voice còn thiếu / cần cập nhật</button><details className="text-xs"><summary className="cursor-pointer text-slate-500 py-1">Tùy chọn hàng loạt</summary><button className="studio-secondary w-full justify-center mt-2" disabled={batchActive} onClick={() => onGenerateAllAudio('all')}>Tạo lại voice toàn bộ slide</button></details><a className="studio-secondary justify-center w-full" href={getAudioZipDownloadUrl(project.id)} download>Tải tất cả audio (.ZIP)</a></section>
+      </>}
+      {activeTool === 'motion' && <>
       {/* Section 4: Auto-Animation & AI Motion Choreography */}
       <section className="p-4 border-t border-slate-200 dark:border-[#243044] space-y-3">
         <div className="flex items-center justify-between gap-2">
@@ -550,6 +585,7 @@ export function InspectorPanel({
           Mỗi thực thể (tiêu đề, văn bản, hình ảnh, bảng) tự động có hiệu ứng xuất hiện &amp; chuyển động mượt khớp lời thoại ở cả bản Xem trước Video và file MP4 xuất ra.
         </p>
       </section>
+      </>}
     </aside>
   );
 }

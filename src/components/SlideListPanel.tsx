@@ -94,14 +94,14 @@ export function SlideListPanel({
   }
 
   return (
-    <aside className="w-[272px] shrink-0 border-r border-slate-200 dark:border-[#243044] bg-white dark:bg-[#121824] flex flex-col min-h-0">
+    <aside aria-label="Danh sách slide" className="w-[244px] shrink-0 border-r border-slate-200 dark:border-[#243044] bg-white dark:bg-[#121824] flex flex-col min-h-0">
       {/* Header summary */}
       <div className="px-3.5 py-3 border-b border-slate-200 dark:border-[#243044] space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-            Danh sách Slide
+            Slide
           </h2>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
+          <div className="text-[10px] whitespace-nowrap text-slate-500 dark:text-slate-400 font-mono-tabular">
             <span>{stats.total} slide</span>
             <span className="mx-1">·</span>
             <span>{stats.withNotes} ghi chú</span>
@@ -207,6 +207,7 @@ export function SlideListPanel({
                       </span>
                     </div>
 
+                    {slide.videoClip && <div className="text-[10px] text-violet-600 dark:text-violet-300">Video demo · {formatTimecode(slide.videoClip.duration)}</div>}
                     {slide.audioStatus === 'error' && !isGenerating && (
                       <button
                         type="button"

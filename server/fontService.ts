@@ -19,6 +19,10 @@ const GOOGLE_FONT_URLS: Record<string, string[]> = {
     'https://raw.githubusercontent.com/google/fonts/main/ofl/roboto/Roboto%5Bwdth%2Cwght%5D.ttf',
     'https://raw.githubusercontent.com/google/fonts/main/ofl/roboto/Roboto-Italic%5Bwdth%2Cwght%5D.ttf',
   ],
+  arimo: [
+    'https://raw.githubusercontent.com/google/fonts/main/ofl/arimo/Arimo%5Bwght%5D.ttf',
+    'https://raw.githubusercontent.com/google/fonts/main/ofl/arimo/Arimo-Italic%5Bwght%5D.ttf',
+  ],
   montserrat: [
     'https://raw.githubusercontent.com/google/fonts/main/ofl/montserrat/Montserrat%5Bwght%5D.ttf',
     'https://raw.githubusercontent.com/google/fonts/main/ofl/montserrat/Montserrat-Italic%5Bwght%5D.ttf',
@@ -97,8 +101,8 @@ function normalizeFamilyKey(rawTypeface: string): string {
     .toLowerCase();
 }
 
-function getInstalledFontFilesLower(): Set<string> {
-  const names = new Set<string>();
+function getInstalledFontFilesLower(): Map<string, string> {
+  const names = new Map<string, string>();
   const dirs = [
     path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts'),
     path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'Windows', 'Fonts'),
@@ -107,7 +111,7 @@ function getInstalledFontFilesLower(): Set<string> {
     if (!dir || !fs.existsSync(dir)) continue;
     try {
       for (const f of fs.readdirSync(dir)) {
-        names.add(f.toLowerCase());
+        names.set(f.toLowerCase(), path.join(dir, f));
       }
     } catch {
       // ignore
@@ -126,6 +130,7 @@ async function registerWindowsFonts(installedFiles: { name: string; filePath: st
     .join('\n');
 
   const ps = `
+$ErrorActionPreference = 'Stop'
 $regPath = "HKCU:\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts"
 if (-not (Test-Path $regPath)) { New-Item -Path $regPath -Force | Out-Null }
 Add-Type -TypeDefinition @"
@@ -140,13 +145,13 @@ public class FontHelper {
 "@
 ${regLines}
 $res = [UIntPtr]::Zero
-[void][FontHelper]::SendMessageTimeout([IntPtr]0xffff, 0x001D, [UIntPtr]::Zero, [UIntPtr]::Zero, 2, 1000, [ref]$res)
+[void][FontHelper]::SendMessageTimeout([IntPtr]0xffff, 0x001D, [UIntPtr]::Zero, [IntPtr]::Zero, 2, 1000, [ref]$res)
 `;
 
   try {
     await execFileAsync(
       'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps],
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')],
       { timeout: 20000 }
     );
   } catch (err) {
@@ -166,7 +171,7 @@ export async function ensurePptxFontsInstalled(zip: JSZip): Promise<string[]> {
 
   const detectedFamilies = new Set<string>();
   for (const [entryName, entry] of Object.entries(zip.files)) {
-    if (!entryName.startsWith('ppt/slides/') || !entryName.endsWith('.xml')) continue;
+    if (!/^ppt\/(slides|slideLayouts|slideMasters|theme)\//.test(entryName) || !entryName.endsWith('.xml')) continue;
     try {
       const xml = await entry.async('string');
       for (const m of xml.matchAll(/typeface="([^"]+)"/g)) {
@@ -194,10 +199,18 @@ export async function ensurePptxFontsInstalled(zip: JSZip): Promise<string[]> {
     const urls = GOOGLE_FONT_URLS[family];
     if (!urls) continue;
     const compact = family.replace(/\s+/g, '');
-    const alreadyHas = Array.from(installedLower).some((f) =>
+    const existingFiles = Array.from(installedLower.entries()).filter(([f]) =>
       f.replace(/[-_\s]/g, '').startsWith(compact)
     );
-    if (alreadyHas) continue;
+    if (existingFiles.length) {
+      // A downloaded file may never have been registered, or registration may have
+      // failed previously. Re-register user fonts instead of treating files as installed.
+      for (const [fileName, filePath] of existingFiles) {
+        if (path.dirname(filePath) !== userFontsDir) continue;
+        newlyInstalled.push({ name: `${fileName.replace(/\.ttf$/i, '').replace(/[-_]/g, ' ')} (TrueType)`, filePath });
+      }
+      continue;
+    }
 
     let anyOk = false;
     for (let i = 0; i < urls.length; i++) {
@@ -228,7 +241,7 @@ export async function ensurePptxFontsInstalled(zip: JSZip): Promise<string[]> {
 
   if (newlyInstalled.length > 0) {
     await registerWindowsFonts(newlyInstalled);
-    console.log(`[FontAutoInstall] Auto-installed missing Google Fonts: ${installedFamilyNames.join(', ')}`);
+    console.log(`[FontAutoInstall] Registered ${newlyInstalled.length} font files${installedFamilyNames.length ? ` (${installedFamilyNames.join(', ')})` : ''}.`);
   }
 
   return installedFamilyNames;

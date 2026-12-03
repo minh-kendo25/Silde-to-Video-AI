@@ -250,7 +250,7 @@ export async function generateSlideAudio(params: {
   const totalKeys = getGeminiKeyCount();
   if (totalKeys === 0) {
     throw new Error(
-      'Chưa cấu hình GEMINI_API_KEY (hoặc GEMINI_API_KEYS) trong file .env.'
+      'Chưa có Gemini API key. Mở nút API key trong tool để thêm key của bạn.'
     );
   }
 

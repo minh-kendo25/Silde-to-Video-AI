@@ -9,7 +9,10 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "node -e \"import('fs').then(fs=>{fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('server.js',{force:true});})\"",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "node --import tsx --test --test-concurrency=1 tests/rendering.test.ts tests/pptxText.test.ts tests/slideVideo.test.ts tests/slideTiming.test.ts tests/audioTracks.test.ts tests/aiSettings.test.ts tests/timelinePointer.test.ts",
+    "test:native": "node --import tsx --test tests/nativeTextLayout.test.ts",
+    "share": "node scripts/package-share.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

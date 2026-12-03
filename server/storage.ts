@@ -51,6 +51,10 @@ export function getSlidesDir(projectId: string): string {
   return resolveSafePath(getProjectDir(projectId), 'slides');
 }
 
+export function getMediaDir(projectId: string): string {
+  return resolveSafePath(getProjectDir(projectId), 'media');
+}
+
 export function getAudioDir(projectId: string): string {
   return resolveSafePath(getProjectDir(projectId), 'audio');
 }
@@ -62,6 +66,7 @@ export function getExportsDir(projectId: string): string {
 export function ensureProjectDirs(projectId: string): void {
   ensureDataRoots();
   fs.mkdirSync(getSlidesDir(projectId), { recursive: true });
+  fs.mkdirSync(getMediaDir(projectId), { recursive: true });
   fs.mkdirSync(getAudioDir(projectId), { recursive: true });
   fs.mkdirSync(getExportsDir(projectId), { recursive: true });
 }

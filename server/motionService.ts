@@ -102,6 +102,17 @@ export async function choreographSlideWithAi(
   const duration = getSlideEffectiveDuration(slide, ready.videoSettings);
   const effectivePreset: MotionPreset = preset === 'none' ? 'smooth' : preset;
 
+  // Native builds have an intentional sequence. AI must not reorder cumulative frames.
+  if (scene.elements.some((el) => el.nativeBuild)) {
+    ready.videoSettings.motionPreset = effectivePreset;
+    scene.elements = autoChoreographElements(scene.elements, duration, effectivePreset, scene.width);
+    scene.choreographedBy = 'auto';
+    slide.sceneFile = saveSlideScene(ready.id, slide, scene);
+    slide.motionChoreographedBy = 'auto';
+    saveProject(ready);
+    return { project: ready, scene, usedAi: false, warning: 'Slide có lớp chồng phức tạp: đã dùng hiệu ứng hiện dần từ PowerPoint để giữ nguyên bố cục.' };
+  }
+
   const picked = pickNextGeminiKey();
   if (!picked) {
     scene.elements = autoChoreographElements(scene.elements, duration, effectivePreset, scene.width);

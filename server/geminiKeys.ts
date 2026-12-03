@@ -1,3 +1,4 @@
+import { aiCredentialStore } from './aiCredentialStore.ts';
 import { GoogleGenAI } from '@google/genai';
 
 interface KeySlot {
@@ -14,7 +15,9 @@ let cachedSignature = '';
 let keySlots: KeySlot[] = [];
 let cursor = 0;
 
-function parseConfiguredKeys(): string[] {
+export function configuredGeminiKeys(): string[] {
+  const personal = aiCredentialStore.read();
+  if (personal !== null) return personal;
   const rawParts: string[] = [];
 
   if (process.env.GEMINI_API_KEYS) {
@@ -52,7 +55,7 @@ function parseConfiguredKeys(): string[] {
 }
 
 function syncSlots(): KeySlot[] {
-  const keys = parseConfiguredKeys();
+  const keys = configuredGeminiKeys();
   const sig = keys.join('|');
   if (sig !== cachedSignature) {
     cachedSignature = sig;

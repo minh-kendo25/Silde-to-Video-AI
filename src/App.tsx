@@ -1,3 +1,7 @@
+import { AiSettingsModal } from './components/AiSettingsModal';
+import { WorkspaceRail, type StudioTool } from './components/WorkspaceRail';
+import { ProjectMediaControls } from './components/ProjectMediaControls';
+import { fetchAiSettings, type AiKeySettings } from './services/api';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -9,13 +13,19 @@ import {
 } from 'lucide-react';
 import type {
   ExportJobStatus,
+  AudioEdit,
   MotionPreset,
   ProjectData,
   ProjectSummary,
   VideoSettings,
   VoiceConfig,
+  EditableTextBox,
+  TextBoxEdit,
 } from './types/project';
 import {
+  uploadSlideVideoApi,
+  removeSlideVideoApi,
+  muteSlideVideoApi,
   choreographAllSlidesApi,
   choreographSlideApi,
   deleteProjectApi,
@@ -27,7 +37,10 @@ import {
   startSingleSlideExportApi,
   updateProjectApi,
   updateSlideApi,
+  fetchTextBoxesApi,
+  updateTextBoxApi,
 } from './services/api';
+import { freezeAudioPlacements, getSlidePresentationDuration } from './types/project';
 import { TopToolbar } from './components/TopToolbar';
 import { ImportDropzone } from './components/ImportDropzone';
 import { SlideListPanel } from './components/SlideListPanel';
@@ -35,6 +48,7 @@ import { PreviewStage, buildTimelineSegments } from './components/PreviewStage';
 import { InspectorPanel } from './components/InspectorPanel';
 import { TimelinePanel } from './components/TimelinePanel';
 import { ExportModal } from './components/ExportModal';
+import { useLiveTextEditor } from './hooks/useLiveTextEditor';
 
 const LAST_PROJECT_KEY = 's2v-last-project-id';
 const THEME_KEY = 's2v-theme';
@@ -55,6 +69,10 @@ interface ToastMessage {
 }
 
 export default function App() {
+  const [activeTool, setActiveTool] = useState<StudioTool>('voice');
+  const [showAiSettings, setShowAiSettings] = useState(false);
+  const [aiSettings, setAiSettings] = useState<AiKeySettings | null>(null);
+  useEffect(() => { void fetchAiSettings().then(setAiSettings).catch(() => {}); }, []);
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
       return localStorage.getItem(THEME_KEY) !== 'light';
@@ -71,7 +89,7 @@ export default function App() {
   const [previewMode, setPreviewMode] = useState<'slide' | 'video'>('slide');
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
-
+  const [textEditing, setTextEditing] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
   const [activeExportJob, setActiveExportJob] = useState<ExportJobStatus | null>(null);
@@ -168,6 +186,10 @@ export default function App() {
     if (!project) return null;
     return project.slides.find((s) => s.index === selectedIndex) || project.slides[0] || null;
   }, [project, selectedIndex]);
+
+  const stopTextPlayback = useCallback(() => { setIsPlaying(false); setPreviewMode('slide'); }, []);
+  const textEditor = useLiveTextEditor(project, selectedSlide, textEditing, setProject, stopTextPlayback);
+  const toggleTextEditing = useCallback(() => { setTextEditing(value => !value); stopTextPlayback(); }, [stopTextPlayback]);
 
   const handleImportedProject = useCallback(
     (imported: ProjectData) => {
@@ -348,7 +370,12 @@ export default function App() {
     (patch: Partial<VideoSettings>) => {
       if (!project) return;
       const nextSettings: VideoSettings = { ...project.videoSettings, ...patch };
-      setProject((prev) => (prev ? { ...prev, videoSettings: nextSettings } : prev));
+      setProject(prev => {
+        if (!prev) return prev;
+        const copy = { ...prev, slides: prev.slides.map(slide => ({ ...slide })) };
+        freezeAudioPlacements(copy);
+        return { ...copy, videoSettings: nextSettings };
+      });
       scheduleProjectPatch(project.id, { videoSettings: nextSettings });
     },
     [project, scheduleProjectPatch]
@@ -511,11 +538,47 @@ export default function App() {
     [project, showToast]
   );
 
+  const applyVideoChange = async (action: () => Promise<{ project: ProjectData }>) => {
+    setIsPlaying(false);
+    await textEditor.flushAll();
+    const result = await action();
+    setProject(result.project);
+    await refreshProjectList();
+  };
+  const setSlideDuration = async (index: number, duration: number | null) => {
+    if (!project) return;
+    setIsPlaying(false);
+    await textEditor.flushAll();
+    const result = await updateSlideApi(project.id, index, { durationOverride: duration });
+    setProject(prev => !prev || prev.id !== project.id ? prev : { ...prev, updatedAt: result.project.updatedAt, lastExportFile: undefined, lastExportAt: undefined, lastExportResolution: undefined,
+      slides: prev.slides.map(slide => ({ ...slide, audioEdit: result.project.slides.find(s => s.index === slide.index)?.audioEdit, ...(slide.index === index ? { durationOverride: result.slide.durationOverride } : {}) })),
+    });
+    setSelectedIndex(index);
+    setCurrentTime(time => Math.min(time, buildTimelineSegments(result.project).totalDuration));
+  };
+  const setAudioEdit = async (index: number, edit: AudioEdit | null) => {
+    if (!project) return;
+    setIsPlaying(false);
+    const result = await updateSlideApi(project.id, index, { audioEdit: edit });
+    setProject(prev => !prev || prev.id !== project.id ? prev : { ...prev, updatedAt: result.project.updatedAt, lastExportFile: undefined, lastExportAt: undefined, lastExportResolution: undefined,
+      slides: prev.slides.map(slide => ({ ...slide, audioEdit: result.project.slides.find(s => s.index === slide.index)?.audioEdit })),
+    });
+  };
+  const previewSlideVideo = (index: number) => {
+    if (!project) return;
+    const seg = buildTimelineSegments(project).segments.find(s => s.slide.index === index);
+    if (!seg) return;
+    setSelectedIndex(index); setTextEditing(false); setPreviewMode('video');
+    setCurrentTime(seg.startTime + getSlidePresentationDuration(seg.slide, project.videoSettings));
+    setIsPlaying(false);
+  };
+
   const handleExportSingleSlide = useCallback(
     async (slideIndex: number) => {
       if (!project) return;
       setIsExportingSlide(true);
       try {
+        await textEditor.flushAll();
         const job = await startSingleSlideExportApi(project.id, slideIndex, project.videoSettings);
         setActiveExportJob(job);
         setShowExportModal(true);
@@ -601,27 +664,18 @@ export default function App() {
     : 0;
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100">
+    <div className="studio h-screen w-screen overflow-hidden flex flex-col bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100">
       {/* Top Studio Toolbar */}
       <TopToolbar
+        aiSettings={aiSettings}
+        onOpenAiSettings={() => setShowAiSettings(true)}
         project={project}
         projects={projects}
-        selectedSlide={selectedSlide}
         previewMode={previewMode}
         isDark={isDark}
-        isGeneratingSlide={selectedSlide ? generatingIndices.has(selectedSlide.index) : false}
-        batchState={{
-          active: batchProgress.active,
-          completed: batchProgress.completed + batchProgress.failed,
-          total: batchProgress.total,
-        }}
         onToggleTheme={() => setIsDark((d) => !d)}
         onOpenImport={() => setShowImportModal(true)}
         onSelectProject={(id) => void handleSelectProject(id)}
-        onGenerateCurrentAudio={() => {
-          if (selectedSlide) void generateAudioForSlide(selectedSlide.index);
-        }}
-        onGenerateAllAudio={(mode) => void handleGenerateAllAudio(mode)}
         onTogglePreviewMode={() => {
           setPreviewMode((m) => {
             const next = m === 'video' ? 'slide' : 'video';
@@ -710,8 +764,9 @@ export default function App() {
         />
       ) : (
         <div className="flex-1 flex flex-col min-h-0">
-          {/* 3-Column Studio Body */}
+          {/* Canvas workspace and focused tool inspector */}
           <div className="flex-1 flex min-h-0 overflow-hidden">
+            <WorkspaceRail active={activeTool} onSettings={() => setShowAiSettings(true)} onChange={tool => { setActiveTool(tool); if (tool === 'text') { setTextEditing(true); stopTextPlayback(); } else { setTextEditing(false); } }} />
             <SlideListPanel
               project={project}
               selectedIndex={selectedIndex}
@@ -721,20 +776,37 @@ export default function App() {
             />
 
             <PreviewStage
+              textEditing={textEditing}
+              textBoxes={textEditor.boxes}
+              selectedTextId={textEditor.selectedId}
+              textBackgroundFile={textEditor.backgroundFile}
+              onChangeText={textEditor.onChange}
+              onToggleTextEditing={() => { setActiveTool('text'); toggleTextEditing(); }}
+              onSelectText={textEditor.setSelectedId}
               project={project}
               selectedIndex={selectedIndex}
               previewMode={previewMode}
               isPlaying={isPlaying}
               currentTime={currentTime}
-              onChangeMode={setPreviewMode}
+              onChangeMode={mode => { setPreviewMode(mode); if (mode === 'video') setTextEditing(false); }}
               onSelectSlide={setSelectedIndex}
               onPlayPause={setIsPlaying}
               onSeekTime={setCurrentTime}
-              onImportPdf={handleImportPdf}
-              onReplaceSlideImage={handleReplaceSlideImage}
             />
 
             <InspectorPanel
+              activeTool={activeTool}
+              batchActive={batchProgress.active}
+              onOpenApiSettings={() => setShowAiSettings(true)}
+              onGenerateAllAudio={mode => void handleGenerateAllAudio(mode)}
+              mediaActions={selectedSlide && <ProjectMediaControls index={selectedSlide.index} onImportPdf={handleImportPdf} onReplaceImage={handleReplaceSlideImage} />}
+              onSetAudioEdit={setAudioEdit}
+              onSetDuration={setSlideDuration}
+              onUploadVideo={(index, file) => applyVideoChange(() => uploadSlideVideoApi(project.id, index, file))}
+              onRemoveVideo={index => applyVideoChange(() => removeSlideVideoApi(project.id, index))}
+              onMuteVideo={(index, muted) => applyVideoChange(() => muteSlideVideoApi(project.id, index, muted))}
+              onPreviewVideo={previewSlideVideo}
+              textEditor={{ enabled: textEditing, loading: textEditor.loading, status: textEditor.status, message: textEditor.message, boxes: textEditor.boxes, selectedId: textEditor.selectedId, onToggle: toggleTextEditing, onSelect: textEditor.setSelectedId, onChange: patch => { if (textEditor.selectedId) textEditor.onChange(textEditor.selectedId, patch); }, onReset: textEditor.reset, onRetry: textEditor.retry }}
               project={project}
               slide={selectedSlide}
               isGeneratingAudio={
@@ -759,8 +831,8 @@ export default function App() {
             selectedIndex={selectedIndex}
             currentTime={currentTime}
             isPlaying={isPlaying}
-            onSelectSlide={handleSelectSlide}
-            onSeekTime={setCurrentTime}
+            onSelectSlide={setSelectedIndex}
+            onSeekTime={time => { setCurrentTime(time); setPreviewMode('video'); setTextEditing(false); }}
             onTogglePlay={() => {
               if (previewMode !== 'video') {
                 setPreviewMode('video');
@@ -769,10 +841,14 @@ export default function App() {
                 setIsPlaying((p) => !p);
               }
             }}
+            onSetDuration={setSlideDuration}
+            onSetAudioEdit={setAudioEdit}
             onUpdateVideoSettings={handleUpdateVideoSettings}
           />
         </div>
       )}
+
+      {showAiSettings && <AiSettingsModal onClose={() => setShowAiSettings(false)} onChanged={setAiSettings} />}
 
       {/* Import PPTX Modal */}
       {showImportModal && (
@@ -791,6 +867,7 @@ export default function App() {
         <ExportModal
           project={project}
           initialJob={activeExportJob}
+          onBeforeExport={textEditor.flushAll}
           onClose={() => {
             setShowExportModal(false);
             setActiveExportJob(null);

@@ -21,6 +21,8 @@ import {
 import { autoChoreographElements } from '../src/utils/slideMotion.ts';
 import { hasBundledFfmpeg } from './ffmpegBin.ts';
 import { ensurePptxFontsInstalled } from './fontService.ts';
+import { NATIVE_RENDER_VERSION, measureNativeSceneDifference, preserveNativeSlide } from './sceneQuality.ts';
+import { SHORT_LABEL_LAYOUT_SCRIPT } from './powerPointTextLayout.ts';
 import {
   ensureProjectDirs,
   getProjectDir,
@@ -1173,6 +1175,8 @@ async function renderSlideOoxmlToPng(params: {
           interface RenderedLine {
             text: string;
             fontSizePx: number;
+            fontFamily: string;
+            opacity: number;
             lineHeightPx: number;
             isBold: boolean;
             isItalic: boolean;
@@ -1214,7 +1218,7 @@ async function renderSlideOoxmlToPng(params: {
             } else if (defRPrAttrs['@_sz']) {
               fontSizePx = (safeNum(defRPrAttrs['@_sz'], 1800) / 100) * ptToPx;
             }
-            fontSizePx = Math.max(10, Math.min(180, fontSizePx));
+            fontSizePx = Math.max(1, Math.min(1000, fontSizePx));
 
             // Line spacing from a:lnSpc if present
             let lineHeightPx = fontSizePx * 1.24;
@@ -1235,6 +1239,8 @@ async function renderSlideOoxmlToPng(params: {
                 linesToDraw.push({
                   text: '',
                   fontSizePx,
+                  fontFamily: 'Arial',
+                  opacity: 1,
                   lineHeightPx: fontSizePx * 0.5,
                   isBold: false,
                   isItalic: false,
@@ -1252,12 +1258,14 @@ async function renderSlideOoxmlToPng(params: {
               (isTitle && firstRPrAttrs['@_b'] !== '0');
             const isItalic = firstRPrAttrs['@_i'] === '1' || firstRPrAttrs['@_i'] === 'true';
 
+            const fontFamily = getAttrs(findChild(firstRPr ? getChildren(firstRPr) : [], 'a:latin'))['@_typeface'] || getAttrs(findChild(defRPr ? getChildren(defRPr) : [], 'a:latin'))['@_typeface'] || 'Arial';
+            let textOpacity = 1;
             let textColor = defaultColor;
             if (firstRPr) {
               const rSolid = findChild(getChildren(firstRPr), 'a:solidFill');
               if (rSolid) {
                 const rc = extractColorFromOrderedChildren(getChildren(rSolid), theme);
-                if (rc) textColor = rc.color;
+                if (rc) { textColor = rc.color; textOpacity = rc.alpha; }
               }
             }
 
@@ -1273,7 +1281,7 @@ async function renderSlideOoxmlToPng(params: {
 
             const indentPx = safeNum(pPrAttrs['@_lvl']) * 24;
             const prefix = hasBullet ? '• ' : '';
-            const wrapped = wrapTextLines(
+            const wrapped = bodyAttrs['@_wrap'] === 'none' ? `${prefix}${paraText}`.split('\n') : wrapTextLines(
               `${prefix}${paraText}`,
               Math.max(30, innerW - indentPx),
               fontSizePx
@@ -1293,6 +1301,8 @@ async function renderSlideOoxmlToPng(params: {
               linesToDraw.push({
                 text: line,
                 fontSizePx,
+                fontFamily,
+                opacity: textOpacity,
                 lineHeightPx,
                 isBold,
                 isItalic,
@@ -1320,7 +1330,7 @@ async function renderSlideOoxmlToPng(params: {
               curY += l.lineHeightPx;
               if (!l.text) continue;
               textEls.push(
-                `<text x="${l.textX.toFixed(1)}" y="${baselineY.toFixed(1)}" text-anchor="${l.textAnchor}" font-family="Noto Sans, Liberation Sans, DejaVu Sans, sans-serif" font-size="${l.fontSizePx.toFixed(1)}" font-weight="${l.isBold ? '700' : '400'}" font-style="${l.isItalic ? 'italic' : 'normal'}" fill="${l.color}">${escapeXml(l.text)}</text>`
+                `<text x="${l.textX.toFixed(1)}" y="${baselineY.toFixed(1)}" text-anchor="${l.textAnchor}" font-family="${escapeXml(l.fontFamily)}, Arial, sans-serif" opacity="${l.opacity}" font-size="${l.fontSizePx.toFixed(1)}" font-weight="${l.isBold ? '700' : '400'}" font-style="${l.isItalic ? 'italic' : 'normal'}" fill="${l.color}">${escapeXml(l.text)}</text>`
               );
             }
             if (textEls.length > 0) {
@@ -1721,8 +1731,10 @@ export async function renderPdfToPngs(
 interface PptLayerManifestSlide {
   index: number;
   bgFile: string;
+  missingFonts?: string[];
   elements: Array<{
     file: string;
+    buildFile?: string;
     kind: SceneElementKind;
     label: string;
     x: number;
@@ -1738,12 +1750,17 @@ export async function tryRenderWithPowerPoint(
   expectedCount: number,
   width = 1920,
   height = 1080,
-  motionPreset: MotionPreset = 'designer'
+  motionPreset: MotionPreset = 'designer',
+  slideIndices?: number[]
 ): Promise<{
   ok: boolean;
   sceneMetaMap: Map<number, { sceneFile: string; elementCount: number }>;
 }> {
   const sceneMetaMap = new Map<number, { sceneFile: string; elementCount: number }>();
+  const requestedSlides = [...new Set(slideIndices || Array.from({ length: expectedCount }, (_, i) => i + 1))].sort((a, b) => a - b);
+  if (!requestedSlides.length || requestedSlides.some((index) => !Number.isInteger(index) || index < 1 || index > expectedCount)) {
+    throw new Error('Danh sách slide cần render không hợp lệ.');
+  }
   if (process.platform !== 'win32' || !findWindowsPowerPointExe()) {
     return { ok: false, sceneMetaMap };
   }
@@ -1760,6 +1777,9 @@ $outDir = $args[1]
 $w = [int]$args[2]
 $h = [int]$args[3]
 $manifestPath = $args[4]
+$selectedSlides = @($args[5].Split(',') | ForEach-Object { [int]$_ })
+${SHORT_LABEL_LAYOUT_SCRIPT}
+Add-Type -AssemblyName System.Drawing
 $ppt = $null
 $pres = $null
 $manifest = @()
@@ -1774,25 +1794,51 @@ try {
   $sx = $w / $sw
   $sy = $h / $sh
 
+  $installedFonts = New-Object System.Drawing.Text.InstalledFontCollection
+  $fontNames = @($installedFonts.Families | ForEach-Object { $_.Name })
+  $missingFonts = @()
+  $presentationFonts = @($pres.Fonts | ForEach-Object { [string]$_.Name })
+  foreach ($family in $presentationFonts) {
+    if (-not $family -or ($fontNames -contains $family) -or $family.StartsWith('+')) { continue }
+    # Canva may use face names ("Inter Bold", "Inter Semi-Bold Italics") rather
+    # than family names. Recognize installed faces for diagnostics only: replacing
+    # their names can change glyph metrics and wrapping even within the same family.
+    $familyKey = (($family -replace '(?i)\\s+italics?$', '') -replace '[-\\s]', '').ToLowerInvariant()
+    $resolved = $fontNames | Where-Object { ($_ -replace '[-\\s]', '').ToLowerInvariant() -eq $familyKey } | Select-Object -First 1
+    if (-not $resolved -and $familyKey.EndsWith('bold')) {
+      $baseKey = $familyKey.Substring(0, $familyKey.Length - 4)
+      $resolved = $fontNames | Where-Object { ($_ -replace '[-\\s]', '').ToLowerInvariant() -eq $baseKey } | Select-Object -First 1
+    }
+    if (-not $resolved) { $missingFonts += $family }
+  }
+  $installedFonts.Dispose()
+  $missingFonts = @($missingFonts | Select-Object -Unique)
   $idx = 0
   foreach ($slide in $pres.Slides) {
     $idx++
+    if ($selectedSlides -notcontains $idx) { continue }
     $num = $idx.ToString("D3")
+
+    Repair-ShortSlideLabels $slide
+    # Preserve text runs and font sizes; fit short labels within their existing containers.
     $fullFile = Join-Path $outDir ("slide_" + $num + ".png")
     $slide.Export($fullFile, "PNG", $w, $h)
 
-    $exportedShapes = @()
+    # Measure PowerPoint's native Shape.Export DPI scale once using a known reference rect if needed,
+    # or derive exact bounds from the shape/range coordinates + actual exported PNG aspect!
+    $rawItems = @()
     $hiddenShapes = @()
-    $elIdx = 0
+    $sCount = $slide.Shapes.Count
 
-    foreach ($shape in $slide.Shapes) {
+    for ($si = 1; $si -le $sCount; $si++) {
       try {
+        $shape = $slide.Shapes.Item($si)
         if ($shape.Visible -eq 0) { continue }
         $left = [double]$shape.Left
         $top = [double]$shape.Top
         $sWidth = [double]$shape.Width
         $sHeight = [double]$shape.Height
-        if ($sWidth -lt 4 -or $sHeight -lt 4) { continue }
+        if ($sWidth -lt 2 -or $sHeight -lt 2) { continue }
 
         $txt = ""
         try {
@@ -1801,64 +1847,199 @@ try {
           }
         } catch {}
 
-        # Keep full-bleed background shapes (no text) on the static background layer
-        if (($sWidth -ge $sw * 0.92) -and ($sHeight -ge $sh * 0.92) -and ($txt.Length -eq 0)) {
+        # Keep full-bleed background shapes OR edge/corner decorative blobs on static background
+        $areaRatio = ($sWidth * $sHeight) / ($sw * $sh)
+        $isContentGroup = $shape.Type -eq 6
+        $touchesSlideEdge = ($left -le 1.5) -or ($top -le 1.5) -or (($left + $sWidth) -ge ($sw - 1.5)) -or (($top + $sHeight) -ge ($sh - 1.5))
+        $isEdgeDecor = (-not $isContentGroup) -and ($txt.Length -eq 0) -and $touchesSlideEdge -and ($areaRatio -ge 0.03)
+        if ((-not $isContentGroup) -and ((($areaRatio -ge 0.45) -and ($txt.Length -eq 0)) -or $isEdgeDecor)) {
           continue
         }
 
-        $kind = "shape"
         $phType = 0
         try {
           if ($shape.Type -eq 14) { $phType = [int]$shape.PlaceholderFormat.Type }
         } catch {}
+        if ($phType -eq 13 -or $phType -eq 15 -or $phType -eq 16) { continue }
 
-        if ($phType -eq 1 -or $phType -eq 3) {
-          $kind = "title"
-        } elseif ($phType -eq 4) {
-          $kind = "subtitle"
-        } elseif ($phType -eq 13 -or $phType -eq 15 -or $phType -eq 16) {
-          # Skip slide number / footer / date placeholders
-          continue
-        } elseif ($shape.Type -eq 13 -or $shape.Type -eq 11) {
-          $kind = "image"
-        } elseif ($shape.Type -eq 19 -or $shape.HasTable -eq -1) {
-          $kind = "table"
-        } elseif ($shape.Type -eq 6) {
-          $kind = "group"
-        } elseif ($txt.Length -gt 0) {
-          $kind = "text"
+        $kind = "shape"
+        if ($phType -eq 1 -or $phType -eq 3) { $kind = "title" }
+        elseif ($phType -eq 4) { $kind = "subtitle" }
+        elseif ($shape.Type -eq 13 -or $shape.Type -eq 11) { $kind = "image" }
+        elseif ($shape.Type -eq 19 -or $shape.HasTable -eq -1) { $kind = "table" }
+        elseif ($shape.Type -eq 6) { $kind = "group" }
+        elseif ($txt.Length -gt 0) { $kind = "text" }
+
+        $rawItems += [PSCustomObject]@{
+          shapeIdx = [int]$si
+          shapeRef = $shape
+          kind     = $kind
+          txt      = $txt
+          x1       = $left
+          y1       = $top
+          x2       = $left + $sWidth
+          y2       = $top + $sHeight
         }
+      } catch {}
+    }
 
+    # Spatially cluster overlapping / contained shapes (e.g. 50 micro-shapes inside a laptop mockup
+    # or circle + label inside a card) into clean cohesive units so nothing ever "tears" apart!
+    # Large container frames (>45% of slide area with no text, like a big outer border box) stay on background
+    # so they don't swallow all inner diagram nodes into 1 giant cluster!
+    $animCandidates = @()
+    foreach ($it in $rawItems) {
+      $wPt = $it.x2 - $it.x1
+      $hPt = $it.y2 - $it.y1
+      if (($it.kind -ne 'group') -and ($it.txt.Length -eq 0) -and (($wPt * $hPt) -ge ($sw * $sh * 0.38))) {
+        # Leave large outer card frames on the static background!
+        continue
+      }
+      $animCandidates += $it
+    }
+
+    $clusters = @()
+    foreach ($it in $animCandidates) {
+      $clusters += [PSCustomObject]@{
+        indices = @([int]$it.shapeIdx)
+        shapes  = @($it.shapeRef)
+        kinds   = @($it.kind)
+        texts   = $(if ($it.txt.Length -gt 0) { @($it.txt) } else { @() })
+        x1      = [double]$it.x1
+        y1      = [double]$it.y1
+        x2      = [double]$it.x2
+        y2      = [double]$it.y2
+      }
+    }
+
+    # Merge related artwork and its labels; keep separate text columns independent.
+    $merged = $true
+    while ($merged -and $clusters.Count -gt 1) {
+      $merged = $false
+      for ($i = 0; $i -lt $clusters.Count; $i++) {
+        for ($j = $i + 1; $j -lt $clusters.Count; $j++) {
+          $a = $clusters[$i]
+          $b = $clusters[$j]
+          $pad = 6.0
+          $overlapX = ($a.x1 - $pad -le $b.x2) -and ($a.x2 + $pad -ge $b.x1)
+          $overlapY = ($a.y1 - $pad -le $b.y2) -and ($a.y2 + $pad -ge $b.y1)
+          if ($overlapX -and $overlapY) {
+            # Do not merge two large separate text blocks unless one contains most of the other
+            $interW = [Math]::Max(0.0, [Math]::Min($a.x2, $b.x2) - [Math]::Max($a.x1, $b.x1))
+            $interH = [Math]::Max(0.0, [Math]::Min($a.y2, $b.y2) - [Math]::Max($a.y1, $b.y1))
+            $interArea = $interW * $interH
+            $areaA = [Math]::Max(1.0, ($a.x2 - $a.x1) * ($a.y2 - $a.y1))
+            $areaB = [Math]::Max(1.0, ($b.x2 - $b.x1) * ($b.y2 - $b.y1))
+            $minRatio = $interArea / [Math]::Min($areaA, $areaB)
+            $bothPureText = ($a.texts.Count -gt 0 -and $b.texts.Count -gt 0 -and ($a.kinds -notcontains 'image') -and ($b.kinds -notcontains 'image') -and ($a.kinds -notcontains 'shape') -and ($b.kinds -notcontains 'shape'))
+            if ($bothPureText -and $minRatio -lt 0.35) { continue }
+
+            # A contained icon/label belongs to its illustration. Mere bbox overlap does not.
+            $smallDetail = [Math]::Min($areaA, $areaB) -lt ($sw * $sh * 0.025)
+            if ($minRatio -lt 0.60 -and -not ($smallDetail -and $minRatio -ge 0.15)) { continue }
+
+            # Allow an illustration to remain cohesive without swallowing the whole slide.
+            $mergedW = [Math]::Max($a.x2, $b.x2) - [Math]::Min($a.x1, $b.x1)
+            $mergedH = [Math]::Max($a.y2, $b.y2) - [Math]::Min($a.y1, $b.y1)
+            if (($mergedW * $mergedH) -gt ($sw * $sh * 0.65)) { continue }
+
+            $a.indices = $a.indices + $b.indices
+            $a.shapes  = $a.shapes + $b.shapes
+            $a.kinds   = $a.kinds + $b.kinds
+            $a.texts   = $a.texts + $b.texts
+            $a.x1      = [Math]::Min($a.x1, $b.x1)
+            $a.y1      = [Math]::Min($a.y1, $b.y1)
+            $a.x2      = [Math]::Max($a.x2, $b.x2)
+            $a.y2      = [Math]::Max($a.y2, $b.y2)
+
+            $nextList = @()
+            for ($k = 0; $k -lt $clusters.Count; $k++) {
+              if ($k -ne $j) { $nextList += $clusters[$k] }
+            }
+            $clusters = $nextList
+            $merged = $true
+            break
+          }
+        }
+        if ($merged) { break }
+      }
+    }
+
+    $exportedShapes = @()
+    $elIdx = 0
+
+    # A transparent slide-sized anchor retains native pixel coordinates, including text overhang.
+    # Export dimensions are points at 96 DPI; 0.75 converts the desired pixel dimensions.
+    $anchor = $slide.Shapes.AddShape(1, 0, 0, $sw, $sh)
+    $anchor.Fill.Visible = 0
+    $anchor.Line.Visible = 0
+    # ZOrderPosition can include nested group members and is not a Shapes.Range index.
+    $anchorIdx = [int]$slide.Shapes.Count
+    $exportW = [int][Math]::Round($w * 0.75)
+    $exportH = [int][Math]::Round($h * 0.75)
+
+    foreach ($c in ($clusters | Sort-Object { ($_.indices | Measure-Object -Minimum).Minimum })) {
+      try {
         $elIdx++
         $elName = "slide_" + $num + "_el_" + $elIdx.ToString("D2") + ".png"
         $elPath = Join-Path $outDir $elName
-        # 2 = ppShapeFormatPNG (transparent PNG rendered natively by PowerPoint)
-        $shape.Export($elPath, 2)
+
+        $rangeIndices = [int[]](@($c.indices) + @($anchorIdx))
+        $slide.Shapes.Range($rangeIndices).Export($elPath, 2, $exportW, $exportH, 1)
 
         if (Test-Path $elPath) {
-          $shortLabel = if ($txt.Length -gt 48) { $txt.Substring(0, 48) + "..." } elseif ($txt.Length -gt 0) { $txt } else { $kind + " " + $elIdx }
+          $canvasElX = [int][Math]::Round($c.x1 * $sx)
+          $canvasElY = [int][Math]::Round($c.y1 * $sy)
+          $canvasElW = [int][Math]::Max(1, [Math]::Round(($c.x2 - $c.x1) * $sx))
+          $canvasElH = [int][Math]::Max(1, [Math]::Round(($c.y2 - $c.y1) * $sy))
+
+          $joinedTxt = ($c.texts -join " ").Trim()
+          $cKind = "shape"
+          if ($c.kinds -contains "title") { $cKind = "title" }
+          elseif ($c.kinds -contains "subtitle") { $cKind = "subtitle" }
+          elseif ($c.kinds -contains "image") { $cKind = "image" }
+          elseif ($c.kinds -contains "table") { $cKind = "table" }
+          elseif ($joinedTxt.Length -gt 0) { $cKind = "text" }
+
+          $shortLabel = if ($joinedTxt.Length -gt 48) { $joinedTxt.Substring(0, 48) + "..." } elseif ($joinedTxt.Length -gt 0) { $joinedTxt } else { $cKind + " " + $elIdx }
+
           $exportedShapes += [PSCustomObject]@{
             file  = $elName
-            kind  = $kind
+            indices = $c.indices
+            kind  = $cKind
             label = $shortLabel
-            x     = [int][Math]::Round($left * $sx)
-            y     = [int][Math]::Round($top * $sy)
-            w     = [int][Math]::Max(8, [Math]::Round($sWidth * $sx))
-            h     = [int][Math]::Max(8, [Math]::Round($sHeight * $sy))
+            x     = $canvasElX
+            y     = $canvasElY
+            w     = $canvasElW
+            h     = $canvasElH
           }
-          $shape.Visible = 0
-          $hiddenShapes += $shape
+
+          foreach ($shRef in $c.shapes) {
+            try { $shRef.Visible = 0; $hiddenShapes += $shRef } catch {}
+          }
         }
-      } catch {
-        # Skip non-exportable shape safely
-      }
+      } catch {}
     }
+
+    $anchor.Delete()
 
     $bgName = "slide_" + $num + "_bg.png"
     $bgPath = Join-Path $outDir $bgName
     $slide.Export($bgPath, "PNG", $w, $h)
 
-    # Restore visibility in memory (never saved to source.pptx)
+    # Native cumulative frames retain exact z-order and font rasterization for complex artwork.
+    # They provide a faithful reveal animation if independent transparent layers differ.
+    $buildIdx = 0
+    foreach ($item in $exportedShapes) {
+      $buildIdx++
+      foreach ($shapeIndex in $item.indices) {
+        $slide.Shapes.Item([int]$shapeIndex).Visible = -1
+      }
+      $buildFile = "slide_" + $num + "_build_" + $buildIdx.ToString("D2") + ".png"
+      $slide.Export((Join-Path $outDir $buildFile), "PNG", $w, $h)
+      $item | Add-Member -NotePropertyName buildFile -NotePropertyValue $buildFile
+    }
+
     foreach ($hs in $hiddenShapes) {
       try { $hs.Visible = -1 } catch {}
     }
@@ -1866,6 +2047,7 @@ try {
     $manifest += [PSCustomObject]@{
       index    = $idx
       bgFile   = $bgName
+      missingFonts = $missingFonts
       elements = $exportedShapes
     }
   }
@@ -1904,6 +2086,7 @@ try {
         String(width),
         String(height),
         manifestPath,
+        requestedSlides.join(','),
       ],
       { timeout: 240000 }
     );
@@ -1913,13 +2096,13 @@ try {
       .filter((f) => /^slide_\d+\.png$/i.test(f))
       .sort();
 
-    if (exported.length < expectedCount) {
+    if (exported.length < requestedSlides.length) {
       return { ok: false, sceneMetaMap };
     }
 
-    for (let i = 0; i < expectedCount; i++) {
-      const destName = `slide_${padSlideNumber(i + 1)}.png`;
-      fs.copyFileSync(path.resolve(tmpDir, exported[i]), resolveSafePath(slidesDir, destName));
+    for (const index of requestedSlides) {
+      const destName = `slide_${padSlideNumber(index)}.png`;
+      fs.copyFileSync(path.resolve(tmpDir, destName), resolveSafePath(slidesDir, destName));
     }
 
     // Copy per-shape transparent PNG layers & generate SlideScene JSONs
@@ -1952,6 +2135,7 @@ try {
             bbox: { x: item.x, y: item.y, w: item.w, h: item.h },
             svgMarkup: '',
             imageFile: item.file,
+            imageBounds: { x: 0, y: 0, w: width, h: height },
             animation: {
               entrance: 'fadeUp',
               delay: 0,
@@ -1969,18 +2153,39 @@ try {
         );
 
         const sceneFile = `slide_${padSlideNumber(ms.index)}.scene.json`;
-        const scene: SlideScene = {
+        let scene: SlideScene = {
           width,
           height,
           defsSvg: '',
           backgroundSvg: '',
           backgroundImageFile: ms.bgFile,
           renderSource: 'powerpoint-layers',
+          renderVersion: NATIVE_RENDER_VERSION,
+          missingFonts: ms.missingFonts || [],
           elements: choreographed,
           choreographedBy: 'auto',
         };
+        const difference = measureNativeSceneDifference(scene, slidesDir, `slide_${padSlideNumber(ms.index)}.png`);
+        if (!difference.accepted) {
+          console.warn(`[PowerPoint Layers] Slide ${ms.index}: layer mismatch`, difference);
+          const builds = rawEls.flatMap((item) => {
+            const sourceElement = sceneElements.find((el) => el.imageFile === item.file);
+            if (!sourceElement) return [];
+            if (!item.buildFile || !fs.existsSync(path.resolve(tmpDir, item.buildFile))) return [];
+            fs.copyFileSync(path.resolve(tmpDir, item.buildFile), resolveSafePath(slidesDir, item.buildFile));
+            return [{
+              ...sourceElement,
+              imageFile: item.buildFile,
+              nativeBuild: true,
+            }];
+          });
+          scene.elements = autoChoreographElements(builds, 5.0, motionPreset, width);
+          if (!builds.length || !measureNativeSceneDifference(scene, slidesDir, `slide_${padSlideNumber(ms.index)}.png`).accepted) {
+            scene = preserveNativeSlide(scene, `slide_${padSlideNumber(ms.index)}.png`);
+          }
+        }
         fs.writeFileSync(resolveSafePath(slidesDir, sceneFile), JSON.stringify(scene), 'utf8');
-        sceneMetaMap.set(ms.index, { sceneFile, elementCount: choreographed.length });
+        sceneMetaMap.set(ms.index, { sceneFile, elementCount: scene.elements.length });
       }
     }
 
@@ -2030,7 +2235,7 @@ export async function reRenderExistingProjectSlides(projectId: string): Promise<
   if (!project) return null;
   const projectDir = getProjectDir(projectId);
   const slidesDir = getSlidesDir(projectId);
-  const pptxPath = resolveSafePath(projectDir, 'source.pptx');
+  const pptxPath = resolveSafePath(projectDir, project.editedSourceFile || 'source.pptx');
   if (!fs.existsSync(pptxPath)) return project;
 
   const zip = await JSZip.loadAsync(fs.readFileSync(pptxPath));
@@ -2277,9 +2482,37 @@ export async function importPptxFile(
  * Backfills per-element `.scene.json` files from `source.pptx` for projects
  * that were imported before element-level animation support was added.
  */
+/** Render a changed slide from a separate PPTX copy; original project assets stay available. */
+export async function renderEditedSlide(project: ProjectData, pptxPath: string, outputDir: string, slideIndex: number): Promise<{ engine: RenderEngine; scene: SlideScene | null }> {
+  const native = await tryRenderWithPowerPoint(pptxPath, outputDir, project.slides.length, project.slideWidth, project.slideHeight, project.videoSettings.motionPreset || 'smooth', [slideIndex]);
+  const prefix = 'slide_' + padSlideNumber(slideIndex);
+  if (native.ok) {
+    const scenePath = resolveSafePath(outputDir, prefix + '.scene.json');
+    return { engine: 'powerpoint', scene: fs.existsSync(scenePath) ? JSON.parse(fs.readFileSync(scenePath, 'utf8')) : null };
+  }
+  const zip = await JSZip.loadAsync(fs.readFileSync(pptxPath));
+  const entry = zip.file('ppt/presentation.xml');
+  if (!entry) throw new Error('PPTX không hợp lệ.');
+  const parsed = xmlParser.parse(await entry.async('string'));
+  const relationships = await readRels(zip, 'ppt/presentation.xml');
+  const slideIds = toArray(parsed?.['p:presentation']?.['p:sldIdLst']?.['p:sldId']);
+  const relation = relationships[slideIds[slideIndex - 1]?.['@_r:id']];
+  if (!relation) throw new Error('Không tìm thấy slide.');
+  const slidePath = resolveZipTarget('ppt/presentation.xml', relation.target);
+  const slideEntry = zip.file(slidePath);
+  if (!slideEntry) throw new Error('Thiếu dữ liệu slide.');
+  const size = parsed?.['p:presentation']?.['p:sldSz'];
+  const theme = await zip.file('ppt/theme/theme1.xml')?.async('string');
+  const scene = await renderSlideOoxmlToPng({ zip, slidePath, slideXml: await slideEntry.async('string'), slideRels: await readRels(zip, slidePath), slideEmuW: safeNum(size?.['@_cx'], 12192000), slideEmuH: safeNum(size?.['@_cy'], 6858000), canvasW: project.slideWidth, canvasH: project.slideHeight, theme: resolveThemeColors(theme || null), slideIndex, outputPath: resolveSafePath(outputDir, prefix + '.png'), sceneOutputPath: resolveSafePath(outputDir, prefix + '.scene.json'), motionPreset: project.videoSettings.motionPreset });
+  return { engine: 'ooxml', scene };
+}
+
 export async function ensureProjectScenes(project: ProjectData): Promise<ProjectData> {
+  // Live text is stored as exact browser-rendered layers. Never replace those layers
+  // with a native render of the older PPTX copy.
+  if (project.slides.some(s => s.textEditor?.snapshotFiles)) return project;
   const slidesDir = getSlidesDir(project.id);
-  const sourcePptxPath = resolveSafePath(getProjectDir(project.id), 'source.pptx');
+  const sourcePptxPath = resolveSafePath(getProjectDir(project.id), project.editedSourceFile || 'source.pptx');
 
   // Auto-upgrade OOXML or flat-PowerPoint projects to PowerPoint transparent per-shape PNG layers
   const hasPptLayers = project.slides.every((s) => {
@@ -2288,7 +2521,7 @@ export async function ensureProjectScenes(project: ProjectData): Promise<Project
     if (!fs.existsSync(p)) return false;
     try {
       const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as SlideScene;
-      return parsed.renderSource === 'powerpoint-layers';
+      return parsed.renderSource === 'powerpoint-layers' && parsed.renderVersion === NATIVE_RENDER_VERSION;
     } catch {
       return false;
     }

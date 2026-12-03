@@ -23,6 +23,7 @@ import {
 } from '../services/api';
 
 interface ExportModalProps {
+  onBeforeExport: () => Promise<void>;
   project: ProjectData;
   initialJob?: ExportJobStatus | null;
   onClose: () => void;
@@ -31,6 +32,7 @@ interface ExportModalProps {
 }
 
 export function ExportModal({
+  onBeforeExport,
   project,
   initialJob = null,
   onClose,
@@ -40,6 +42,7 @@ export function ExportModal({
   const [settings, setSettings] = useState<VideoSettings>(project.videoSettings);
   const [job, setJob] = useState<ExportJobStatus | null>(initialJob);
   const [startError, setStartError] = useState<string | null>(null);
+  const [isStarting, setStarting] = useState(false);
   const unsubRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -65,7 +68,7 @@ export function ExportModal({
   const totalDuration = getTimelineTotalDuration(project.slides, settings);
   const readyAudioCount = project.slides.filter((s) => Boolean(s.audioFile)).length;
   const staleAudioCount = project.slides.filter((s) => s.audioStatus === 'stale').length;
-  const isExporting = job?.status === 'queued' || job?.status === 'running';
+  const isExporting = isStarting || job?.status === 'queued' || job?.status === 'running';
 
   function updateField<K extends keyof VideoSettings>(key: K, value: VideoSettings[K]) {
     const next = { ...settings, [key]: value };
@@ -74,8 +77,11 @@ export function ExportModal({
   }
 
   async function handleStartExport() {
+    if (isStarting) return;
+    setStarting(true);
     setStartError(null);
     try {
+      await onBeforeExport();
       const created = await startFullExportApi(project.id, settings);
       setJob(created);
       unsubRef.current?.();
@@ -92,6 +98,8 @@ export function ExportModal({
       );
     } catch (err) {
       setStartError(err instanceof Error ? err.message : 'Không thể bắt đầu xuất video.');
+    } finally {
+      setStarting(false);
     }
   }
 
