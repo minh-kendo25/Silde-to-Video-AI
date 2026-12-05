@@ -1,10 +1,10 @@
 # Slide to Video AI
 
-**Turn PowerPoint slides and Speaker Notes into a narrated video.**
+**Turn PowerPoint slides or PDF pages into a narrated video.**
 
 Combine slides, AI narration and demo clips in one editor, then export an MP4 for a project report, lesson or product walkthrough.
 
-[**Download for Windows**](https://github.com/minh-kendo25/Silde-to-Video-AI/releases/download/v1.0.0/Slide-to-Video-AI-Setup-1.0.0-x64.exe) · [Tiếng Việt](../README.md) · [Detailed guide (Vietnamese)](guide-vi.md)
+[**Download for Windows**](https://github.com/minh-kendo25/Silde-to-Video-AI/releases/latest) · [Tiếng Việt](../README.md) · [Detailed guide (Vietnamese)](guide-vi.md)
 
 Windows 10/11 x64. The installer includes the runtime and FFmpeg; Node.js is not required.
 
@@ -12,20 +12,26 @@ Windows 10/11 x64. The installer includes the runtime and FFmpeg; Node.js is not
 
 ## Make your first video
 
-1. **Import a PPTX.** Install and open the Windows app, then select **Nhập PPTX**. Start with 2–3 slides. Speaker Notes become the narration script; you can edit them inside the app.
-2. **Generate narration.** Open **API key** and add your own [Gemini API key](https://aistudio.google.com/apikey). In **Voice**, review the script, choose a voice and select **Tạo Audio**. The interface currently uses Vietnamese labels.
-3. **Preview and export.** Optionally add a demo clip via **Media → Thêm video**, adjust the timeline, select **Phát thử** to preview, then **Xuất video** to export. Try 720p for the first export.
+1. **Import a PowerPoint or PDF.** Download the Windows `.exe` from the latest release's **Assets**, install it and open the app. Choose **English** at the top, then select **Import**. PowerPoint Speaker Notes become the narration script.
+2. **Generate narration.** Open **API key** and add your own [Gemini API key](https://aistudio.google.com/apikey). Under **Narration**, review the script and select **Generate narration for this slide**.
+3. **Preview and export.** Choose **Preview** to check the video, then **Export MP4**. To add a demo clip, open **Advanced editing → Media → Add video**.
 
 AI narration needs an internet connection and your own Gemini API key. Model access, quotas and any charges depend on your Google account and project. Without a key, you can still edit slides and export video using existing audio.
+
+## Cut clips on the timeline
+
+Open **Advanced editing**, drag the blue playhead to the cut point, right-click a narration or video clip and choose **Split at playhead**. You can also select a clip and use **Split clip** on the timeline toolbar. Right-click a clip to trim either side of the playhead, delete a section or restore the source clip. Right-click a slide to shorten or delete it.
 
 ## What you can do
 
 - Edit narration per slide and choose voice, speed, style and pauses.
-- Move and trim audio independently of slide durations.
-- Append demo clips after a slide's presentation segment.
-- Edit textboxes extracted from PPTX, replace slide images or import images from a PDF.
+- Move narration independently of slide durations.
+- Play demo clips after a slide or use them in place of a slide image.
+- Edit textboxes extracted from PPTX. Import each PDF page as a slide image.
+- Use **Media → Use PowerPoint animation** to render the original slide's animations as a clip on Windows with PowerPoint installed.
 - Export a full presentation or a single slide as MP4 at 720p, 1080p or 4K; download narration as WAV or a ZIP of audio files.
 - Save projects locally and reopen them later.
+- Select the version number below the app name, then choose **Check for updates** to look for a newer Windows installer.
 
 Microsoft PowerPoint and the presentation's fonts are recommended for faithful rendering on Windows. Other platforms use fallback renderers. Layout, fonts and original PowerPoint animations may differ; preview before exporting the full presentation. The editor provides its own motion presets.
 

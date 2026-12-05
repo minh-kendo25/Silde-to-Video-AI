@@ -1,4 +1,7 @@
 import { registerAiSettingsRoutes } from './server/aiSettingsRoutes.ts';
+import { importPdfProject } from './server/pdfProjectService.ts';
+import { attachPowerPointSlideVideo } from './server/powerPointVideoService.ts';
+import { removeProjectSlide } from './server/slideEditService.ts';
 import 'dotenv/config';
 import crypto from 'crypto';
 import express from 'express';
@@ -9,9 +12,9 @@ import { createServer as createViteServer } from 'vite';
 import {
   padSlideNumber,
   freezeAudioPlacements,
-  MAX_AUDIO_START,
-  MIN_AUDIO_DURATION,
-  type AudioEdit,
+  getAudioEdit,
+  normalizeAudioEdit,
+  MAX_AUDIO_PARTS,
   MIN_SLIDE_DURATION,
   MAX_SLIDE_DURATION,
   type ElementAnimation,
@@ -79,6 +82,8 @@ interface UploadSession {
   totalSize: number;
   receivedBytes: number;
   createdAt: number;
+  kind: 'pptx' | 'pdf';
+  motionPreset: MotionPreset;
 }
 
 interface ImportJobState {
@@ -120,17 +125,18 @@ async function startServer() {
   // Step 1 of chunked PPTX upload (bypasses Cloud Run 32MB single-request limit)
   app.post('/api/projects/import/init', (req, res) => {
     try {
-      const { fileName, totalSize } = req.body as { fileName?: string; totalSize?: number };
-      if (!fileName || !fileName.toLowerCase().endsWith('.pptx')) {
-        return res.status(400).json({ error: 'Định dạng không hỗ trợ. Vui lòng chọn tệp .pptx.' });
+      const { fileName, totalSize, animate } = req.body as { fileName?: string; totalSize?: number; animate?: boolean };
+      if (typeof fileName !== 'string' || !/\.(pptx|pdf)$/i.test(fileName)) {
+        return res.status(400).json({ error: 'Vui lòng chọn tệp .pptx hoặc .pdf.' });
       }
+      const kind = /\.pdf$/i.test(fileName) ? 'pdf' : 'pptx';
       const size = Number(totalSize) || 0;
       if (size <= 0 || size > 200 * 1024 * 1024) {
         return res.status(400).json({ error: 'Kích thước file không hợp lệ (tối đa 200MB).' });
       }
 
       const uploadId = `upl_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
-      const filePath = resolveSafePath(getUploadsDir(), `${uploadId}.pptx`);
+      const filePath = resolveSafePath(getUploadsDir(), `${uploadId}.${kind}`);
       fs.writeFileSync(filePath, Buffer.alloc(0));
 
       uploadSessions.set(uploadId, {
@@ -140,12 +146,14 @@ async function startServer() {
         totalSize: size,
         receivedBytes: 0,
         createdAt: Date.now(),
+        kind,
+        motionPreset: animate === true ? 'minimal' : 'none',
       });
 
       res.json({ uploadId });
     } catch (err) {
       res.status(400).json({
-        error: err instanceof Error ? err.message : 'Không thể khởi tạo phiên tải lên PPTX.',
+        error: err instanceof Error ? err.message : 'Không thể bắt đầu tải tệp.',
       });
     }
   });
@@ -164,6 +172,9 @@ async function startServer() {
         const chunk = req.body as Buffer;
         if (!Buffer.isBuffer(chunk) || chunk.length === 0) {
           return res.status(400).json({ error: 'Dữ liệu chunk tải lên bị trống.' });
+        }
+        if (session.receivedBytes + chunk.length > session.totalSize) {
+          return res.status(400).json({ error: 'Dữ liệu tải lên vượt kích thước đã khai báo.' });
         }
 
         fs.appendFileSync(session.filePath, chunk);
@@ -185,6 +196,7 @@ async function startServer() {
       if (!session) {
         return res.status(404).json({ error: 'Phiên tải lên không tồn tại hoặc đã hết hạn.' });
       }
+      if (session.receivedBytes !== session.totalSize) return res.status(400).json({ error: 'Tệp chưa được tải lên đầy đủ.' });
       uploadSessions.delete(uploadId);
 
       const jobId = `imp_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
@@ -192,35 +204,37 @@ async function startServer() {
         id: jobId,
         status: 'running',
         progress: 5,
-        message: 'Đang giải nén cấu trúc file PPTX...',
+        message: 'Đang đọc tài liệu…',
       };
       importJobs.set(jobId, job);
 
       void (async () => {
         try {
-          const pptxBuffer = fs.readFileSync(session.filePath);
-          const project = await importPptxFile(pptxBuffer, session.fileName, (pct, msg) => {
+          const onProgress = (pct: number, msg: string) => {
             const current = importJobs.get(jobId);
             if (current) {
               current.progress = pct;
               current.message = msg;
             }
-          });
+          };
+          const project = session.kind === 'pdf'
+            ? await importPdfProject(session.filePath, session.fileName, onProgress)
+            : await importPptxFile(fs.readFileSync(session.filePath), session.fileName, onProgress, session.motionPreset);
           const current = importJobs.get(jobId);
           if (current) {
             current.status = 'completed';
             current.progress = 100;
-            current.message = 'Hoàn tất phân tích file PowerPoint.';
+            current.message = 'Đã nhập tài liệu.';
             current.project = project;
           }
         } catch (err) {
-          console.error('Background PPTX import error:', err);
+          console.error('Background document import error:', err);
           const current = importJobs.get(jobId);
           if (current) {
             current.status = 'error';
             current.error =
-              err instanceof Error ? err.message : 'Không thể phân tích tệp PPTX này.';
-            current.message = 'Nhập PPTX thất bại.';
+              err instanceof Error ? err.message : 'Không thể đọc tài liệu.';
+            current.message = 'Nhập tài liệu thất bại.';
           }
         } finally {
           if (fs.existsSync(session.filePath)) {
@@ -232,7 +246,7 @@ async function startServer() {
       res.json({ job });
     } catch (err) {
       res.status(400).json({
-        error: err instanceof Error ? err.message : 'Không thể hoàn tất tải lên PPTX.',
+          error: err instanceof Error ? err.message : 'Không thể hoàn tất tải tệp.',
       });
     }
   });
@@ -463,15 +477,20 @@ async function startServer() {
       fs.writeFileSync(tmpPdfPath, req.file.buffer);
 
       try {
-        const rendered = await renderPdfToPngs(tmpPdfPath, slidesDir, project.slides.length);
-        const now = Date.now();
-        for (let i = 0; i < rendered.length && i < project.slides.length; i++) {
-          project.slides[i].imageFile = rendered[i];
-          project.slides[i].imageUpdatedAt = now;
+        const rendered = await renderPdfToPngs(tmpPdfPath, slidesDir, project.slides.length, `pdf_${crypto.randomBytes(8).toString('hex')}`);
+        const latest = loadProject(projectId);
+        if (!latest) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+        if ((latest.slideListRevision ?? 0) !== (project.slideListRevision ?? 0)) {
+          return res.status(409).json({ error: 'Một số slide đã thay đổi. Hãy nhập lại PDF để cập nhật ảnh.' });
         }
-        project.renderEngine = 'pdf';
-        saveProject(project);
-        res.json({ project, updatedCount: rendered.length });
+        const now = Date.now();
+        for (let i = 0; i < rendered.length && i < latest.slides.length; i++) {
+          latest.slides[i].imageFile = rendered[i];
+          latest.slides[i].imageUpdatedAt = now;
+          latest.slides[i].visualOverride = true;
+        }
+        saveProject(latest);
+        res.json({ project: latest, updatedCount: rendered.length });
       } finally {
         if (fs.existsSync(tmpPdfPath)) fs.unlinkSync(tmpPdfPath);
       }
@@ -497,14 +516,25 @@ async function startServer() {
       if (req.file) fs.rmSync(req.file.path, { force: true });
     }
   });
+  app.post('/api/projects/:id/slides/:index/powerpoint-video', async (req, res) => {
+    try {
+      res.json({ project: await attachPowerPointSlideVideo(assertValidProjectId(req.params.id), Number(req.params.index)) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể xuất animation PowerPoint.' });
+    }
+  });
   app.delete('/api/projects/:id/slides/:index/video', (req, res) => {
     try { res.json({ project: updateSlideVideo(assertValidProjectId(req.params.id), Number(req.params.index), null) }); }
     catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể gỡ video.' }); }
   });
   app.patch('/api/projects/:id/slides/:index/video', (req, res) => {
     try {
-      if (typeof req.body.muted !== 'boolean') return res.status(400).json({ error: 'Giá trị tắt âm thanh không hợp lệ.' });
-      res.json({ project: updateSlideVideo(assertValidProjectId(req.params.id), Number(req.params.index), req.body.muted) });
+      const { muted, fileName, parts, replacesSlide } = req.body || {};
+      const edit = typeof muted === 'boolean' ? muted : req.body;
+      if (typeof edit !== 'boolean' && (typeof fileName !== 'string' || (parts === undefined && replacesSlide === undefined))) {
+        return res.status(400).json({ error: 'Thay đổi video không hợp lệ.' });
+      }
+      res.json({ project: updateSlideVideo(assertValidProjectId(req.params.id), Number(req.params.index), edit) });
     } catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể lưu video.' }); }
   });
   app.get('/api/projects/:id/files/media/:filename', (req, res) => {
@@ -552,6 +582,19 @@ async function startServer() {
   });
 
   // Update slide Speaker Notes or per-slide voice settings
+  app.delete('/api/projects/:id/slides/:index', (req, res) => {
+    try {
+      const project = loadProject(assertValidProjectId(req.params.id));
+      const index = Number(req.params.index);
+      if (!project || !project.slides.some(slide => slide.index === index)) {
+        return res.status(404).json({ error: 'Không tìm thấy slide.' });
+      }
+      res.json({ project: removeProjectSlide(project, index) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể xóa slide.' });
+    }
+  });
+
   app.patch('/api/projects/:id/slides/:index', (req, res) => {
     try {
       const projectId = assertValidProjectId(req.params.id);
@@ -573,14 +616,29 @@ async function startServer() {
       };
 
       if (Object.prototype.hasOwnProperty.call(req.body, 'audioEdit')) {
-        const edit = req.body.audioEdit as AudioEdit | null;
+        const edit = req.body.audioEdit;
         if (!slide.audioFile || !slide.audioDuration) return res.status(400).json({ error: 'Slide chưa có voice để chỉnh.' });
-        if (edit !== null && (!edit || typeof edit !== 'object' || !Number.isFinite(edit.timelineStart) || edit.timelineStart < 0 || edit.timelineStart > MAX_AUDIO_START || !Number.isFinite(edit.trimStart) || !Number.isFinite(edit.trimEnd) || edit.trimStart < 0 || edit.trimEnd > slide.audioDuration + 0.001 || edit.trimEnd - edit.trimStart < Math.min(MIN_AUDIO_DURATION, slide.audioDuration) - 0.001)) {
+        const valid = normalizeAudioEdit(edit, slide.audioDuration);
+        if (edit !== null && (!valid || slide.audioParts !== undefined)) {
           return res.status(400).json({ error: 'Voice chỉ được cắt trong phạm vi file gốc; không thể kéo dài quá điểm kết thúc.' });
         }
         freezeAudioPlacements(project);
-        const position = slide.audioEdit!.timelineStart;
-        slide.audioEdit = edit === null ? { timelineStart: position, trimStart: 0, trimEnd: slide.audioDuration } : { timelineStart: edit.timelineStart, trimStart: edit.trimStart, trimEnd: Math.min(edit.trimEnd, slide.audioDuration) };
+        const position = getAudioEdit(slide, 0)!.timelineStart;
+        delete slide.audioParts;
+        slide.audioEdit = valid ?? { timelineStart: position, trimStart: 0, trimEnd: slide.audioDuration };
+      }
+
+      if (Object.hasOwn(req.body, 'audioParts')) {
+        const parts = req.body.audioParts;
+        if (!slide.audioFile || !slide.audioDuration) return res.status(400).json({ error: 'Slide chưa có voice để chỉnh.' });
+        if (req.body.audioGeneratedAt !== (slide.audioGeneratedAt ?? null)) {
+          return res.status(409).json({ error: 'File lời đọc đã thay đổi. Hãy mở lại dự án.' });
+        }
+        const valid = Array.isArray(parts) && parts.length <= MAX_AUDIO_PARTS
+          ? parts.map(part => normalizeAudioEdit(part, slide.audioDuration!)) : null;
+        if (!valid || valid.some(part => part === null)) return res.status(400).json({ error: 'Điểm cắt lời đọc không hợp lệ.' });
+        freezeAudioPlacements(project);
+        slide.audioParts = valid.filter(part => part !== null);
       }
 
       if (Object.prototype.hasOwnProperty.call(req.body, 'durationOverride')) {
@@ -617,7 +675,7 @@ async function startServer() {
         };
       }
 
-      if ('audioEdit' in req.body || 'durationOverride' in req.body) {
+      if ('audioEdit' in req.body || 'audioParts' in req.body || 'durationOverride' in req.body) {
         delete project.lastExportFile; delete project.lastExportAt; delete project.lastExportResolution;
       }
       saveProject(project);
@@ -663,8 +721,9 @@ async function startServer() {
       });
 
       // Reload latest project to avoid clobbering concurrent slide note edits
-      const freshProject = loadProject(projectId) || project;
-      const freshSlide = freshProject.slides.find((s) => s.index === slideIndex) || slide;
+      const freshProject = loadProject(projectId);
+      const freshSlide = freshProject?.slides.find((s) => s.index === slideIndex);
+      if (!freshProject || !freshSlide) return res.status(404).json({ error: 'Slide đã bị xóa.' });
       freezeAudioPlacements(freshProject);
       freshSlide.audioFile = audioFile;
       freshSlide.audioDuration = audioDuration;
@@ -674,6 +733,7 @@ async function startServer() {
       freshSlide.audioError = undefined;
       // A newly generated voice starts untrimmed at its slide's current position.
       delete freshSlide.audioEdit;
+      delete freshSlide.audioParts;
       freezeAudioPlacements(freshProject);
       delete freshProject.lastExportFile; delete freshProject.lastExportAt; delete freshProject.lastExportResolution;
       saveProject(freshProject);

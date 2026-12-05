@@ -29,6 +29,7 @@ const VALID_ENTRANCES = new Set<ElementEntrance>([
 const VALID_IDLE_MOTIONS = new Set<ElementIdleMotion>(['none', 'float', 'pulse', 'panSlow']);
 
 export function loadSlideScene(projectId: string, slide: SlideItem): SlideScene | null {
+  if (slide.visualOverride) return null;
   const slidesDir = getSlidesDir(projectId);
   const sceneFile = slide.sceneFile || `slide_${padSlideNumber(slide.index)}.scene.json`;
   const scenePath = resolveSafePath(slidesDir, sceneFile);
@@ -55,7 +56,7 @@ export async function applyMotionPresetToProject(
   project: ProjectData,
   preset: MotionPreset
 ): Promise<ProjectData> {
-  const ready = await ensureProjectScenes(project);
+  const ready = await ensureProjectScenes(project, preset);
   ready.videoSettings.motionPreset = preset;
 
   for (const slide of ready.slides) {

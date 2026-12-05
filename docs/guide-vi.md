@@ -8,7 +8,7 @@
 
 ### Windows: bộ cài EXE
 
-Tải **[Slide-to-Video-AI-Setup-1.0.0-x64.exe](https://github.com/minh-kendo25/Silde-to-Video-AI/releases/download/v1.0.0/Slide-to-Video-AI-Setup-1.0.0-x64.exe)**, nhấp đúp để cài, rồi mở **Slide to Video AI** trên Desktop hoặc Start Menu.
+Mở [bản phát hành mới nhất](https://github.com/minh-kendo25/Silde-to-Video-AI/releases/latest) và tải **Slide-to-Video-AI-Setup-…-x64.exe** trong mục **Assets**. Nhấp đúp để cài, rồi mở **Slide to Video AI** trên Desktop hoặc Start Menu.
 
 - Không cần cài Node.js, npm hoặc FFmpeg; không phải giữ cửa sổ terminal mở.
 - Nhấn **API key** trong tool để nhập key của riêng bạn. Bộ cài không chứa key, slide hay video của người phát triển.
@@ -77,10 +77,13 @@ Key đã lưu chỉ hiển thị bốn ký tự cuối. Có thể thêm nhiều 
 
 ## Cách sử dụng
 
-### Bước 1 — Chuẩn bị và nhập PowerPoint
+Ở chế độ cơ bản, làm theo **Nhập tài liệu → Lời đọc → Xem thử → Xuất MP4**. Mở **Chỉnh sửa nâng cao** để dùng timeline, thêm video, sửa chữ và đặt hiệu ứng. Công tắc **English / Tiếng Việt** ở góc trên đổi ngôn ngữ giao diện. Ngôn ngữ giọng đọc được chọn riêng.
+
+### Bước 1 — Nhập PowerPoint hoặc PDF
 
 - Trong PowerPoint, nhập lời thuyết minh vào **Notes / Speaker Notes** của từng slide.
-- Lưu tệp `.pptx`, chọn **Nhập PPTX** trong tool và chờ xử lý. Luồng upload theo từng phần hỗ trợ PPTX tối đa **200 MB**.
+- Chọn **Nhập PPTX / PDF**. Giới hạn tải lên là **200 MB**. Bật **Tách đối tượng và tạo hiệu ứng mới cho PowerPoint** nếu muốn app tự tạo chuyển động cho các đối tượng đã tách.
+- Mỗi trang PDF thành một slide ảnh, tối đa **200 trang**. Sau khi nhập, bạn có thể thêm lời đọc và video như với slide PowerPoint. Trên Windows, ứng dụng dùng bộ đọc PDF của hệ điều hành. Trên hệ khác, cài Poppler hoặc Ghostscript.
 - Chọn slide trong danh sách bên trái. Có thể sửa hoặc bổ sung lời đọc trực tiếp trong tool.
 
 ### Bước 2 — Chỉnh slide và chữ
@@ -88,6 +91,7 @@ Key đã lưu chỉ hiển thị bốn ký tự cuối. Có thể thêm nhiều 
 - Vào **Slide** để đặt số giây hiển thị trước video demo. Phạm vi thời lượng riêng là **0,5–600 giây**; chọn **Tự động** để trở về cách tính theo voice và khoảng chờ.
 - Vào **Chữ**, chọn textbox trên canvas hoặc trong danh sách **Ô chữ**, rồi sửa nội dung, font, màu, cỡ và căn lề.
 - Kéo mép khung để di chuyển, kéo tay nắm để đổi kích thước. Thay đổi tự lưu theo dự án.
+- Rê chuột lên tiêu đề hoặc tên tệp bị rút gọn để đọc đầy đủ. Dùng biểu tượng thùng rác cạnh tên slide để xóa slide cùng lời đọc và video gắn với slide.
 - Chữ đã nằm trong ảnh/PDF không thể chỉnh như textbox. Với slide phức tạp, có thể xuất PDF từ PowerPoint rồi vào **Media → Nhập PDF ảnh slide** để thay ảnh kết xuất.
 
 ### Bước 3 — Tạo và chỉnh voice
@@ -102,10 +106,17 @@ Key đã lưu chỉ hiển thị bốn ký tự cuối. Có thể thêm nhiều 
 
 - Chọn slide rồi vào **Media → Thêm video**. Hỗ trợ MP4, WebM, MOV, M4V, tối đa **150 MB và 30 phút/clip**.
 - Video phát **sau phần trình bày của slide**; phần màu tím trên timeline là clip demo.
+- Bật **Dùng video thay hình slide** để phát clip từ đầu slide. Với PPTX, **Media → Dùng animation PowerPoint** nhờ PowerPoint trên Windows kết xuất hiệu ứng gốc thành clip. Với hiệu ứng theo lần bấm, hãy ghi thời gian trình chiếu trong PowerPoint trước nếu cần giữ nhịp.
 - Dùng **Xem trên timeline**, **Thay video**, **Gỡ video khỏi slide** và **Tắt âm thanh video** để quản lý clip. Nếu giữ tiếng video đồng thời với voice, hai nguồn âm thanh có thể phát cùng lúc.
 - Video demo thuộc dự án trong tool và MP4 xuất ra; thao tác này không nhúng clip vào PPTX gốc.
 
 ### Bước 5 — Căn timeline
+
+1. Kéo vạch xanh đến điểm cần cắt.
+2. Nhấp phải vào clip lời đọc hoặc video, rồi chọn **Tách tại vạch thời gian**. Bạn cũng có thể chọn clip rồi bấm **Tách clip** trên thanh timeline.
+3. Để bỏ một đoạn giữa, tách ở hai đầu rồi nhấp phải vào đoạn cần bỏ và chọn **Xóa đoạn này**. Xóa một đoạn lời đọc để lại khoảng trống và giữ nguyên vị trí các đoạn còn lại.
+
+Menu chuột phải còn có **Cắt phần trước vạch**, **Cắt phần sau vạch** và tùy chọn khôi phục. Với slide tĩnh, dùng **Rút ngắn slide đến vạch** hoặc **Xóa slide và lời đọc**.
 
 | Thao tác | Cách làm |
 | --- | --- |
@@ -113,7 +124,7 @@ Key đã lưu chỉ hiển thị bốn ký tự cuối. Có thể thêm nhiều 
 | Đổi độ dài phần slide | Kéo tay nắm xanh ở cuối phần slide; không làm cắt hay dời voice hiện có. |
 | Di chuyển voice | Kéo thân clip xanh lá. |
 | Cắt / khôi phục voice | Kéo mép trái/phải của clip xanh lá, tối đa trong độ dài file nguồn. |
-| Nhập thời gian chính xác | Mở **Voice → Vị trí và cắt track voice**. |
+| Nhập thời gian cho voice chưa tách | Mở **Voice → Vị trí và cắt track voice**. |
 | Kéo ra ngoài vùng đang thấy | Giữ chuột sát mép, timeline tự cuộn. |
 | Hủy thao tác đang kéo | Nhấn **Esc** trước khi thả chuột. |
 | Xem toàn bộ bài | Chọn **Vừa khung**, hoặc dùng thanh zoom. |
@@ -150,6 +161,7 @@ data/
 - Khi có cấu hình key trong giao diện, tool ưu tiên danh sách đó. Xóa key cá nhân cuối cùng sẽ tắt danh sách này, không tự chuyển về `.env`. Nếu chưa từng cấu hình bằng giao diện, cấu hình `.env` cũ vẫn được hỗ trợ.
 - Để **sao lưu dự án**, sao chép thư mục dự án tương ứng trong `data/projects/` khi không có tác vụ ghi/xuất đang chạy. Giữ riêng bản sao key của chính bạn nếu cần khôi phục cấu hình.
 - Để **cập nhật mã nguồn**, dừng server, sao lưu dữ liệu quan trọng, `git pull`, chạy lại `npm ci` nếu dependency thay đổi, rồi `npm run dev`. Không xóa `data/` khi cập nhật.
+- Để **cập nhật bản Windows**, bấm số phiên bản dưới tên ứng dụng rồi chọn **Kiểm tra cập nhật**. Khi có bản mới, tải bộ cài từ nút hiện trong ứng dụng, đóng ứng dụng và chạy bộ cài.
 
 **Gửi tool cho người khác:**
 

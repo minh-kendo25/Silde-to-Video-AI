@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url';
 import { Worker } from 'worker_threads';
 import {
   getSlideEffectiveDuration,
+  getVideoClipParts,
   buildProjectTimeline,
   getSlidePresentationDuration,
   getTimelineTotalDuration,
@@ -146,22 +147,27 @@ async function mixProjectNarration(project: ProjectData, settings: VideoSettings
   const timeline = buildProjectTimeline(project.slides, settings);
   const selected = singleSlideIndex === undefined ? undefined : timeline.segments.find(segment => segment.slide.index === singleSlideIndex);
   const origin = selected?.startTime ?? 0;
-  const voices = timeline.segments.filter(segment => segment.slide.audioFile && segment.audioEnd > origin && (singleSlideIndex === undefined || segment.slide.index === singleSlideIndex));
+  const voices = (selected ? [selected] : timeline.segments).flatMap(segment => segment.audioClips).filter(clip => clip.endTime > origin);
   const visualDuration = selected?.duration ?? timeline.visualDuration;
   const duration = selected ? Math.max(visualDuration, selected.audioEnd - origin) : timeline.totalDuration;
   if (!voices.length) return;
   const args = ['-i', outputPath];
   const filters = [`[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=${duration.toFixed(3)},asetpts=PTS-STARTPTS[base]`];
   const labels = ['[base]'];
-  for (const [index, segment] of voices.entries()) {
-    const sourcePath = resolveSafePath(getAudioDir(project.id), segment.slide.audioFile!);
-    if (!fs.existsSync(sourcePath)) throw new Error(`Không tìm thấy voice của slide ${segment.slide.index}.`);
-    args.push('-i', sourcePath);
-    const skip = Math.max(0, origin - segment.audioStart);
-    const sourceStart = segment.audioSourceStart + skip;
-    const delay = Math.round(Math.max(0, segment.audioStart - origin) * 1000);
+  const sources = new Map<string, number>();
+  for (const [index, clip] of voices.entries()) {
+    const file = clip.slide.audioFile!;
+    if (!sources.has(file)) {
+      const sourcePath = resolveSafePath(getAudioDir(project.id), file);
+      if (!fs.existsSync(sourcePath)) throw new Error(`Không tìm thấy voice của slide ${clip.slide.index}.`);
+      args.push('-i', sourcePath);
+      sources.set(file, sources.size + 1);
+    }
+    const skip = Math.max(0, origin - clip.timelineStart);
+    const sourceStart = clip.trimStart + skip;
+    const delay = Math.round(Math.max(0, clip.timelineStart - origin) * 1000);
     const label = `voice${index}`;
-    filters.push(`[${index+1}:a]atrim=start=${sourceStart.toFixed(3)}:end=${segment.audioSourceEnd.toFixed(3)},asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay=${delay}|${delay}[${label}]`);
+    filters.push(`[${sources.get(file)}:a]atrim=start=${sourceStart.toFixed(3)}:end=${clip.trimEnd.toFixed(3)},asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay=${delay}|${delay}[${label}]`);
     labels.push(`[${label}]`);
   }
   filters.push(`${labels.join('')}amix=inputs=${labels.length}:normalize=0:dropout_transition=0,apad,atrim=duration=${duration.toFixed(3)}[audio]`);
@@ -329,24 +335,36 @@ async function renderSlideSegmentMp4(params: {
     const clip = slide.videoClip;
     const clipPath = resolveSafePath(getMediaDir(project.id), clip.fileName);
     if (!fs.existsSync(clipPath)) throw new Error(`Không tìm thấy video của Slide ${slide.index}.`);
-    const baseDuration = getSlidePresentationDuration(slide, settings);
+    const includeSlide = !clip.replacesSlide;
+    const baseDuration = includeSlide ? getSlidePresentationDuration(slide, settings) : 0;
     const basePath = `${outputPath}.base.mp4`;
     try {
-      await renderSlideSegmentMp4({ ...params, slide: { ...slide, videoClip: undefined }, duration: baseDuration, outputPath: basePath, onProgress: r => onProgress(r * 0.4) });
-      const vf = `scale=${resCfg.width}:${resCfg.height}:force_original_aspect_ratio=decrease,pad=${resCfg.width}:${resCfg.height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS`;
-      const audioInput = clip.hasAudio ? '[1:a:0]' : '[2:a:0]';
-      const graph = [
-        `[0:v]${vf}[v0]`,
-        `[1:v:0]${vf},tpad=stop_mode=clone:stop_duration=0.1,trim=duration=${clip.duration.toFixed(3)}[v1]`,
-        `[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=${baseDuration.toFixed(3)},asetpts=PTS-STARTPTS[a0]`,
-        `${audioInput}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${clip.muted ? 0 : 1},apad,atrim=duration=${clip.duration.toFixed(3)},asetpts=PTS-STARTPTS[a1]`,
-        '[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]',
-      ].join(';');
-      const args = ['-i', basePath, '-i', clipPath];
+      if (includeSlide) {
+        await renderSlideSegmentMp4({ ...params, slide: { ...slide, videoClip: undefined }, duration: baseDuration, outputPath: basePath, onProgress: r => onProgress(r * 0.4) });
+      }
+      const vf = `scale=${resCfg.width}:${resCfg.height}:force_original_aspect_ratio=decrease,pad=${resCfg.width}:${resCfg.height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p,settb=AVTB`;
+      const af = 'aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo';
+      const source = includeSlide ? 1 : 0;
+      const sound = clip.hasAudio ? source : source + 1;
+      const filters: string[] = [];
+      const inputs: string[] = [];
+      if (includeSlide) {
+        filters.push(`[0:v]${vf},setpts=PTS-STARTPTS[vbase]`);
+        filters.push(`[0:a]${af},apad,atrim=duration=${baseDuration.toFixed(6)},asetpts=PTS-STARTPTS[abase]`);
+        inputs.push('[vbase][abase]');
+      }
+      for (const [index, part] of getVideoClipParts(clip).entries()) {
+        const range = `start=${part.start.toFixed(6)}:end=${part.end.toFixed(6)}`;
+        filters.push(`[${source}:v:0]tpad=stop_mode=clone:stop_duration=0.1,trim=${range},setpts=PTS-STARTPTS,${vf}[vp${index}]`);
+        filters.push(`[${sound}:a:0]${af},volume=${clip.muted ? 0 : 1},apad,atrim=${range},asetpts=PTS-STARTPTS[ap${index}]`);
+        inputs.push(`[vp${index}][ap${index}]`);
+      }
+      filters.push(`${inputs.join('')}concat=n=${inputs.length}:v=1:a=1[v][a]`);
+      const args = includeSlide ? ['-i', basePath, '-i', clipPath] : ['-i', clipPath];
       if (!clip.hasAudio) args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
-      args.push('-filter_complex', graph, '-map', '[v]', '-map', '[a]', '-t', duration.toFixed(3), '-c:v', 'libx264', '-preset', resCfg.preset, '-crf', resCfg.crf, '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', outputPath);
-      await runFfmpegWithProgress(args, duration, r => onProgress(0.4 + r * 0.6));
-    } finally { fs.rmSync(basePath, { force: true }); }
+      args.push('-filter_complex', filters.join(';'), '-map', '[v]', '-map', '[a]', '-t', duration.toFixed(3), '-c:v', 'libx264', '-preset', resCfg.preset, '-crf', resCfg.crf, '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', outputPath);
+      await runFfmpegWithProgress(args, duration, r => onProgress(includeSlide ? 0.4 + r * 0.6 : r));
+    } finally { if (includeSlide) fs.rmSync(basePath, { force: true }); }
     return;
   }
 
@@ -937,7 +955,7 @@ export function startFullVideoExport(
 
       // Persist last export metadata on project
       const latest = loadProject(project.id);
-      if (latest) {
+      if (latest && (latest.slideListRevision ?? 0) === (readyProject.slideListRevision ?? 0)) {
         latest.lastExportFile = outputFile;
         latest.lastExportAt = Date.now();
         latest.lastExportResolution = settings.resolution;

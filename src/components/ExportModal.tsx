@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from '../i18n';
+import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -25,7 +26,9 @@ import {
 interface ExportModalProps {
   onBeforeExport: () => Promise<void>;
   project: ProjectData;
+  advanced: boolean;
   initialJob?: ExportJobStatus | null;
+  onRememberJob: (job: ExportJobStatus) => void;
   onClose: () => void;
   onSaveSettings: (settings: VideoSettings) => void;
   onExportFinished: () => void;
@@ -34,41 +37,34 @@ interface ExportModalProps {
 export function ExportModal({
   onBeforeExport,
   project,
+  advanced,
   initialJob = null,
+  onRememberJob,
   onClose,
   onSaveSettings,
   onExportFinished,
 }: ExportModalProps) {
+  const t = useTranslation();
   const [settings, setSettings] = useState<VideoSettings>(project.videoSettings);
   const [job, setJob] = useState<ExportJobStatus | null>(initialJob);
   const [startError, setStartError] = useState<string | null>(null);
   const [isStarting, setStarting] = useState(false);
-  const unsubRef = useRef<(() => void) | null>(null);
+  const jobId = job?.id;
+  const jobRunning = job?.status === 'queued' || job?.status === 'running';
 
   useEffect(() => {
-    if (initialJob && (initialJob.status === 'queued' || initialJob.status === 'running')) {
-      unsubRef.current?.();
-      unsubRef.current = subscribeExportJobStream(
-        project.id,
-        initialJob.id,
-        (updated) => {
-          setJob(updated);
-          if (updated.status === 'completed') {
-            onExportFinished();
-          }
-        },
-        (err) => setStartError(err)
-      );
-    }
-    return () => {
-      unsubRef.current?.();
-    };
-  }, [initialJob, project.id, onExportFinished]);
+    if (!jobId || !jobRunning) return;
+    return subscribeExportJobStream(project.id, jobId, updated => {
+      setJob(updated);
+      onRememberJob(updated);
+      if (updated.status === 'completed') onExportFinished();
+    }, setStartError);
+  }, [jobId, jobRunning, project.id, onRememberJob, onExportFinished]);
 
   const totalDuration = getTimelineTotalDuration(project.slides, settings);
   const readyAudioCount = project.slides.filter((s) => Boolean(s.audioFile)).length;
   const staleAudioCount = project.slides.filter((s) => s.audioStatus === 'stale').length;
-  const isExporting = isStarting || job?.status === 'queued' || job?.status === 'running';
+  const isExporting = isStarting || jobRunning;
 
   function updateField<K extends keyof VideoSettings>(key: K, value: VideoSettings[K]) {
     const next = { ...settings, [key]: value };
@@ -84,41 +80,31 @@ export function ExportModal({
       await onBeforeExport();
       const created = await startFullExportApi(project.id, settings);
       setJob(created);
-      unsubRef.current?.();
-      unsubRef.current = subscribeExportJobStream(
-        project.id,
-        created.id,
-        (updated) => {
-          setJob(updated);
-          if (updated.status === 'completed') {
-            onExportFinished();
-          }
-        },
-        (err) => setStartError(err)
-      );
+      onRememberJob(created);
     } catch (err) {
-      setStartError(err instanceof Error ? err.message : 'Không thể bắt đầu xuất video.');
+      setStartError(err instanceof Error ? err.message : t("Không thể bắt đầu xuất video."));
     } finally {
       setStarting(false);
     }
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+    <div role="dialog" aria-modal="true" aria-labelledby="export-title" onKeyDown={event => { if (event.key === 'Escape') onClose(); }} className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-[#243044] bg-white dark:bg-[#121824] shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-200 dark:border-[#243044] flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-2.5">
             <Film className="w-4 h-4 text-blue-500" />
-            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+            <h2 id="export-title" className="text-sm font-bold text-slate-900 dark:text-slate-100">
               {job?.type === 'slide'
-                ? `Xuất Video MP4 — Slide ${job.slideIndex}`
-                : 'Xuất Video Thuyết Trình (MP4)'}
+                ? t("Xuất Video MP4 — Slide {0}", job.slideIndex)
+                : t("Xuất Video Thuyết Trình (MP4)")}
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
+            aria-label={t("Đóng cửa sổ xuất MP4")}
             className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1A2232]"
           >
             <X className="w-4 h-4" />
@@ -128,18 +114,14 @@ export function ExportModal({
         <div className="p-5 space-y-5 overflow-y-auto flex-1 min-h-0">
           {/* Summary line */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-200 dark:border-[#243044] text-xs text-slate-600 dark:text-slate-300 font-mono-tabular">
-            <span>
-              {project.slides.length} slide · {readyAudioCount} có audio
-            </span>
-            <span>Thời lượng dự kiến: {formatTimecode(totalDuration)}</span>
+            <span>{t("{0} slide · {1} có lời đọc", project.slides.length, readyAudioCount)}</span>
+            <span>{t("Thời lượng dự kiến: {0}", formatTimecode(totalDuration))}</span>
           </div>
 
           {staleAudioCount > 0 && !isExporting && job?.status !== 'completed' && (
             <div className="flex items-start gap-2 p-3 rounded-lg border border-amber-300/70 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-800 dark:text-amber-300">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>
-                Có {staleAudioCount} slide đã chỉnh sửa Speaker Notes nhưng chưa tạo lại audio. Bạn vẫn có thể xuất ngay với audio hiện có hoặc cập nhật audio trước.
-              </span>
+              <span>{t("Có {0} slide đã chỉnh sửa Speaker Notes nhưng chưa tạo lại audio. Bạn vẫn có thể xuất ngay với audio hiện có hoặc cập nhật audio trước.", staleAudioCount)}</span>
             </div>
           )}
 
@@ -147,9 +129,7 @@ export function ExportModal({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Resolution */}
             <div className="sm:col-span-2 space-y-1.5">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Độ phân giải Video (H.264 MP4 + AAC)
-              </label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">{t("Chất lượng hình ảnh")}</label>
               <div className="grid grid-cols-3 gap-2">
                 {(
                   [
@@ -162,6 +142,7 @@ export function ExportModal({
                     key={res.id}
                     type="button"
                     disabled={isExporting}
+                    aria-pressed={settings.resolution === res.id}
                     onClick={() => updateField('resolution', res.id)}
                     className={`p-2.5 rounded-lg border text-left transition-colors ${
                       settings.resolution === res.id
@@ -171,7 +152,7 @@ export function ExportModal({
                   >
                     <div className="text-xs font-semibold">{res.title}</div>
                     <div className="font-mono-tabular text-[11px] opacity-75 mt-0.5">
-                      {res.sub}
+                      {advanced ? res.sub : res.id === '1080p' ? t("Khuyên dùng") : res.id === '720p' ? t("File nhỏ hơn") : t("Hình nét hơn")}
                     </div>
                   </button>
                 ))}
@@ -179,19 +160,17 @@ export function ExportModal({
             </div>
 
             {/* Read-only summary of current studio motion/transition settings */}
-            <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-[#243044] bg-slate-50/70 dark:bg-[#0B0F17] text-[11px] text-slate-500 dark:text-slate-400">
-              <span>
-                Hoạt ảnh:{' '}
+            {advanced && <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-[#243044] bg-slate-50/70 dark:bg-[#0B0F17] text-[11px] text-slate-500 dark:text-slate-400">
+              <span>{t("Hoạt ảnh:")}{' '}
                 <strong className="text-slate-700 dark:text-slate-200">
-                  {MOTION_PRESET_OPTIONS.find((m) => m.id === (settings.motionPreset || 'smooth'))?.label}
+                  {t(MOTION_PRESET_OPTIONS.find(m => m.id === (settings.motionPreset || 'smooth'))?.label || '')}
                 </strong>
-                {' · '}Chuyển cảnh:{' '}
+                {' · '}{t("Chuyển cảnh:")}{' '}
                 <strong className="text-slate-700 dark:text-slate-200 capitalize">
                   {settings.transition}
                 </strong>
               </span>
-              <span>Đóng popup để chỉnh &amp; xem trước trên Timeline</span>
-            </div>
+            </div>}
           </div>
 
           {/* Progress / Result Area */}
@@ -211,7 +190,7 @@ export function ExportModal({
                     <CheckCircle2 className="w-4 h-4 text-emerald-500" />
                   )}
                   {job.status === 'error' && <AlertCircle className="w-4 h-4 text-red-500" />}
-                  <span>{job.message}</span>
+                  <span>{t(job.message)}</span>
                 </span>
                 <span className="font-mono-tabular font-semibold text-slate-700 dark:text-slate-300">
                   {job.progress}%
@@ -248,7 +227,7 @@ export function ExportModal({
                     className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-md text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
                   >
                     <Download className="w-4 h-4" />
-                    <span>Tải xuống {job.outputFile}</span>
+                    <span>{t("Tải xuống {0}", job.outputFile)}</span>
                   </a>
                 </div>
               )}
@@ -259,11 +238,8 @@ export function ExportModal({
           {!job && project.lastExportFile && (
             <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-[#243044] bg-slate-50 dark:bg-[#0B0F17] text-xs">
               <div className="min-w-0">
-                <div className="font-medium text-slate-800 dark:text-slate-200 truncate">
-                  Bản xuất gần nhất: {project.lastExportFile}
-                </div>
-                <div className="text-[11px] text-slate-500 font-mono-tabular">
-                  Độ phân giải: {project.lastExportResolution || '1080p'}
+                <div className="font-medium text-slate-800 dark:text-slate-200 truncate" title={project.lastExportFile}>{t("Bản xuất gần nhất: {0}", project.lastExportFile)}</div>
+                <div className="text-[11px] text-slate-500 font-mono-tabular">{t("Độ phân giải:")}{project.lastExportResolution || '1080p'}
                 </div>
               </div>
               <a
@@ -272,7 +248,7 @@ export function ExportModal({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium border border-slate-200 dark:border-[#2B384F] bg-white dark:bg-[#161E2E] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1E293B] shrink-0"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>Tải lại</span>
+                <span>{t("Tải lại")}</span>
               </a>
             </div>
           )}
@@ -284,9 +260,7 @@ export function ExportModal({
             type="button"
             onClick={onClose}
             className="px-3.5 py-2 rounded-md text-xs font-medium border border-slate-200 dark:border-[#2B384F] bg-white dark:bg-[#1A2232] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#232E42]"
-          >
-            Đóng
-          </button>
+          >{t("Đóng")}</button>
           <button
             type="button"
             disabled={isExporting}
@@ -296,12 +270,12 @@ export function ExportModal({
             {isExporting ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Đang xuất MP4...</span>
+                <span>{t("Đang xuất MP4...")}</span>
               </>
             ) : (
               <>
                 <Film className="w-3.5 h-3.5" />
-                <span>Bắt đầu xuất Video MP4</span>
+                <span>{job?.status === 'completed' ? t("Xuất lại MP4") : t("Xuất MP4")}</span>
               </>
             )}
           </button>

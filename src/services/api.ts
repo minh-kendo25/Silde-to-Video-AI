@@ -1,3 +1,4 @@
+import { translate as t } from '../i18n';
 import type {
   ExportJobStatus,
   AudioEdit,
@@ -7,6 +8,7 @@ import type {
   SlideItem,
   SlideScene,
   VideoSettings,
+  VideoClipEdit,
   VoiceConfig,
   EditableTextBox,
   TextBoxEdit,
@@ -49,10 +51,10 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
         : res.status === 504 || res.status === 502 || res.status === 503
           ? `Máy chủ tạm thời quá tải hoặc hết thời gian chờ (HTTP ${res.status}). Vui lòng thử lại.`
           : `Phản hồi không phải JSON từ máy chủ (HTTP ${res.status}).`;
-    throw new Error(statusHint);
+    throw new Error(t(statusHint));
   }
   if (!res.ok) {
-    throw new Error(data?.error || `Lỗi máy chủ (HTTP ${res.status})`);
+    throw new Error(t(typeof data?.error === 'string' ? data.error : `Lỗi máy chủ (HTTP ${res.status})`));
   }
   return data as T;
 }
@@ -84,13 +86,18 @@ export async function deleteProjectApi(projectId: string): Promise<void> {
   await parseJsonResponse(res);
 }
 
+export async function deleteSlideApi(projectId: string, index: number): Promise<{ project: ProjectData }> {
+  return parseJsonResponse(await fetch(`/api/projects/${encodeURIComponent(projectId)}/slides/${index}`, { method: 'DELETE' }));
+}
+
 const CHUNK_SIZE = 4 * 1024 * 1024; // 4MB chunks cleanly stay below Cloud Run's 32MB limit
 
-export async function uploadPptxFile(
+export async function uploadPresentationFile(
   file: File,
+  animate: boolean,
   onProgress?: (percent: number, stageMessage: string) => void
 ): Promise<ProjectData> {
-  onProgress?.(3, 'Đang khởi tạo phiên tải tệp PowerPoint...');
+  onProgress?.(3, 'Đang chuẩn bị tải tệp…');
 
   // 1. Initialize chunked upload session
   const initRes = await fetch('/api/projects/import/init', {
@@ -99,7 +106,7 @@ export async function uploadPptxFile(
     body: JSON.stringify({
       fileName: file.name,
       totalSize: file.size,
-      totalChunks: Math.max(1, Math.ceil(file.size / CHUNK_SIZE)),
+      animate,
     }),
   });
   const { uploadId } = await parseJsonResponse<{ uploadId: string }>(initRes);
@@ -130,7 +137,7 @@ export async function uploadPptxFile(
   }
 
   // 3. Finalize and start async server-side PPTX parsing + rendering job
-  onProgress?.(48, 'Đang phân tích cấu trúc PPTX và Speaker Notes...');
+  onProgress?.(48, 'Đang đọc tài liệu…');
   const finRes = await fetch(`/api/projects/import/finalize/${encodeURIComponent(uploadId)}`, {
     method: 'POST',
   });
@@ -160,7 +167,7 @@ export async function uploadPptxFile(
   }
 
   if (current.status === 'error' || !current.project) {
-    throw new Error(current.error || 'Không thể phân tích tệp PPTX này.');
+    throw new Error(current.error || 'Không thể đọc tài liệu này.');
   }
 
   onProgress?.(100, 'Hoàn tất trích xuất slide!');
@@ -221,6 +228,8 @@ export async function updateSlideApi(
     notes?: string;
     durationOverride?: number | null;
     audioEdit?: AudioEdit | null;
+    audioParts?: AudioEdit[];
+    audioGeneratedAt?: number | null;
     useCustomVoice?: boolean;
     voiceOverride?: VoiceConfig;
   }
@@ -425,6 +434,16 @@ export async function removeSlideVideoApi(projectId: string, index: number): Pro
 
 export async function muteSlideVideoApi(projectId: string, index: number, muted: boolean): Promise<{ project: ProjectData }> {
   return parseJsonResponse(await fetch(`/api/projects/${encodeURIComponent(projectId)}/slides/${index}/video`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ muted }) }));
+}
+
+export async function editSlideVideoApi(projectId: string, index: number, edit: VideoClipEdit): Promise<{ project: ProjectData }> {
+  return parseJsonResponse(await fetch(`/api/projects/${encodeURIComponent(projectId)}/slides/${index}/video`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(edit),
+  }));
+}
+
+export async function importPowerPointVideoApi(projectId: string, index: number): Promise<{ project: ProjectData }> {
+  return parseJsonResponse(await fetch(`/api/projects/${encodeURIComponent(projectId)}/slides/${index}/powerpoint-video`, { method: 'POST' }));
 }
 
 export interface AiKeySettings {

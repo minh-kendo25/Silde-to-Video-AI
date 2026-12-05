@@ -1,8 +1,9 @@
-const { app, BrowserWindow, dialog, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, MenuItem, shell } = require('electron');
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
+const { checkLatestWindowsUpdate } = require('./update-check.cjs');
 
 // An explicit directory is useful for isolated desktop smoke tests.
 app.setPath('userData', process.env.S2V_DESKTOP_USER_DATA
@@ -12,6 +13,45 @@ let window;
 let server;
 let closing = false;
 let log;
+let checkingForUpdate = false;
+let updateRequest;
+let interfaceLanguage = 'vi';
+let updateMenuItem;
+const words = (vietnamese, english) => interfaceLanguage === 'en' ? english : vietnamese;
+
+function checkDesktopUpdate() {
+  updateRequest ??= checkLatestWindowsUpdate(app.getVersion()).finally(() => { updateRequest = undefined; });
+  return updateRequest;
+}
+
+async function showWindowsUpdate(manual = false) {
+  if (checkingForUpdate || !window || window.isDestroyed()) return;
+  checkingForUpdate = true;
+  try {
+    const update = await checkDesktopUpdate();
+    if (window.isDestroyed()) return;
+    if (update) {
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'info',
+        message: words(`Slide to Video AI ${update.version} đã có sẵn`, `Slide to Video AI ${update.version} is available`),
+        detail: words(`Phiên bản đang dùng: ${app.getVersion()}`, `Current version: ${app.getVersion()}`),
+        buttons: [words('Tải bộ cài', 'Download installer'), words('Để sau', 'Later')],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (response === 0) await shell.openExternal(update.url);
+    } else if (manual) {
+      await dialog.showMessageBox(window, { type: 'info', message: words(`Chưa có bộ cài mới hơn phiên bản ${app.getVersion()}.`, `No installer newer than ${app.getVersion()} is available.`) });
+    }
+  } catch (error) {
+    if (manual && !window.isDestroyed()) {
+      await dialog.showMessageBox(window, { type: 'warning', message: words('Chưa kiểm tra được bản cập nhật. Hãy thử lại khi có kết nối mạng.', 'Could not check for updates. Try again when connected.') });
+    }
+    if (!closing) log?.write(`Update check failed: ${error.message}\n`);
+  } finally {
+    checkingForUpdate = false;
+  }
+}
 
 function stopServer() {
   if (!server || server.exitCode !== null) return;
@@ -78,10 +118,32 @@ async function start() {
   await waitForServer(origin);
   window = new BrowserWindow({
     width: 1500, height: 960, minWidth: 1000, minHeight: 700,
-    title: 'Slide to Video AI', backgroundColor: '#11151d', show: false,
+    title: `Slide to Video AI v${app.getVersion()}`, backgroundColor: '#11151d', show: false,
     icon: path.join(__dirname, 'assets', 'icon.png'),
     autoHideMenuBar: true,
-    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      nodeIntegration: false, contextIsolation: true, sandbox: true,
+    },
+  });
+  function isMainRenderer(event) {
+    const frame = event.senderFrame;
+    return event.sender === window.webContents && frame && !frame.parent && new URL(frame.url).origin === origin;
+  }
+  ipcMain.handle('s2v:check-for-updates', event => {
+    if (!isMainRenderer(event)) {
+      throw new Error('Update check is only available from the app window.');
+    }
+    return checkDesktopUpdate();
+  });
+  ipcMain.on('s2v:language', (event, language) => {
+    if (!isMainRenderer(event) || (language !== 'en' && language !== 'vi')) return;
+    interfaceLanguage = language;
+    if (updateMenuItem) {
+      updateMenuItem.label = words('Cập nhật', 'Updates');
+      updateMenuItem.submenu.items[0].label = words('Kiểm tra bản cập nhật', 'Check for updates');
+      Menu.setApplicationMenu(Menu.getApplicationMenu());
+    }
   });
   window.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
   window.webContents.on('will-navigate', (event, url) => {
@@ -91,7 +153,19 @@ async function start() {
   window.webContents.session.on('will-download', (_event, item) => {
     item.setSaveDialogOptions({ defaultPath: path.join(app.getPath('downloads'), path.basename(item.getFilename())) });
   });
-  window.once('ready-to-show', () => window.show());
+  if (process.platform === 'win32') {
+    const menu = Menu.getApplicationMenu() || new Menu();
+    updateMenuItem = new MenuItem({
+      label: 'Cập nhật',
+      submenu: [{ label: 'Kiểm tra bản cập nhật', click: () => void showWindowsUpdate(true) }],
+    });
+    menu.append(updateMenuItem);
+    Menu.setApplicationMenu(menu);
+  }
+  window.once('ready-to-show', () => {
+    window.show();
+    if (app.isPackaged && process.platform === 'win32') void showWindowsUpdate();
+  });
   await window.loadURL(origin);
 }
 

@@ -22,7 +22,7 @@ import { autoChoreographElements } from '../src/utils/slideMotion.ts';
 import { hasBundledFfmpeg } from './ffmpegBin.ts';
 import { ensurePptxFontsInstalled } from './fontService.ts';
 import { NATIVE_RENDER_VERSION, measureNativeSceneDifference, preserveNativeSlide } from './sceneQuality.ts';
-import { SHORT_LABEL_LAYOUT_SCRIPT } from './powerPointTextLayout.ts';
+import { renderWindowsPdf } from './windowsPdf.ts';
 import {
   ensureProjectDirs,
   getProjectDir,
@@ -94,7 +94,7 @@ async function detectCommand(candidates: string[]): Promise<string | null> {
 
 const GHOSTSCRIPT_CANDIDATES = ['gs', 'gswin64c', 'gswin32c'];
 
-function findWindowsPowerPointExe(): string | null {
+export function findWindowsPowerPointExe(): string | null {
   if (process.platform !== 'win32') return null;
   const candidates = [
     path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Microsoft Office', 'root', 'Office16', 'POWERPNT.EXE'),
@@ -1680,45 +1680,59 @@ async function renderSlideOoxmlToPng(params: {
 export async function renderPdfToPngs(
   pdfPath: string,
   outputDir: string,
-  maxPages?: number
+  maxPages: number,
+  filePrefix = 'slide'
 ): Promise<string[]> {
-  const gsCmd = await detectCommand(GHOSTSCRIPT_CANDIDATES);
-  if (!gsCmd) {
-    throw new Error('Không tìm thấy Ghostscript (gs) trên máy chủ để chuyển đổi PDF thành ảnh.');
-  }
-
-  const tempDir = path.resolve(outputDir, `_pdf_tmp_${Date.now()}`);
-  fs.mkdirSync(tempDir, { recursive: true });
+  const tempDir = fs.mkdtempSync(path.join(outputDir, '_pdf_tmp_'));
   try {
-    const outPattern = path.resolve(tempDir, 'page_%04d.png');
-    await execFileAsync(
-      gsCmd,
-      [
-        '-dSAFER',
-        '-dBATCH',
-        '-dNOPAUSE',
-        '-sDEVICE=png16m',
-        '-r180',
-        '-dTextAlphaBits=4',
-        '-dGraphicsAlphaBits=4',
-        `-sOutputFile=${outPattern}`,
-        pdfPath,
-      ],
-      { timeout: 120000 }
-    );
+    let renderedDir = tempDir;
+    let renderedOnWindows = false;
+    if (process.platform === 'win32') {
+      const nativeDir = path.join(tempDir, 'windows');
+      fs.mkdirSync(nativeDir);
+      try {
+        await renderWindowsPdf(pdfPath, nativeDir, maxPages);
+        renderedDir = nativeDir;
+        renderedOnWindows = true;
+      } catch (err) {
+        console.warn('Windows PDF engine failed:', err instanceof Error ? err.message : err);
+      }
+    }
+    try {
+      if (!renderedOnWindows) {
+        const poppler = await detectCommand(['pdftoppm']);
+        const gsCmd = poppler ? null : await detectCommand(GHOSTSCRIPT_CANDIDATES);
+        if (poppler) {
+          await execFileAsync(poppler, ['-png', '-scale-to', '1920', '-l', String(maxPages), pdfPath, path.join(tempDir, 'page')], { timeout: 120000 });
+        } else if (gsCmd) {
+          await execFileAsync(gsCmd, [
+            '-dSAFER', '-dBATCH', '-dNOPAUSE', `-dLastPage=${maxPages}`, '-sDEVICE=png16m', '-r180',
+            '-dTextAlphaBits=4', '-dGraphicsAlphaBits=4', `-sOutputFile=${path.join(tempDir, 'page_%04d.png')}`, pdfPath,
+          ], { timeout: 120000 });
+        } else if (process.platform === 'win32') {
+          throw new Error('Windows không mở được PDF này.');
+        } else {
+          throw new Error('Cần cài Poppler (pdftoppm) hoặc Ghostscript trên máy chạy app để đọc PDF.');
+        }
+      }
+    } catch (err) {
+      console.warn('PDF render failed:', err instanceof Error ? err.message : err);
+      if (err instanceof Error && err.message.startsWith('Cần cài')) throw err;
+      throw new Error('Không đọc được PDF. Hãy chọn PDF hợp lệ, không đặt mật khẩu.');
+    }
 
     const files = fs
-      .readdirSync(tempDir)
-      .filter((f) => f.endsWith('.png'))
-      .sort();
+      .readdirSync(renderedDir)
+      .filter((f) => /^page[-_]\d+\.png$/i.test(f))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    if (!files.length) throw new Error('Không tìm thấy trang nào trong PDF.');
 
-    const targetFiles = maxPages ? files.slice(0, maxPages) : files;
     const savedNames: string[] = [];
 
-    for (let i = 0; i < targetFiles.length; i++) {
-      const destName = `slide_${padSlideNumber(i + 1)}.png`;
+    for (let i = 0; i < files.length; i++) {
+      const destName = `${filePrefix}_${padSlideNumber(i + 1)}.png`;
       const destPath = resolveSafePath(outputDir, destName);
-      fs.copyFileSync(path.resolve(tempDir, targetFiles[i]), destPath);
+      fs.copyFileSync(path.resolve(renderedDir, files[i]), destPath);
       savedNames.push(destName);
     }
 
@@ -1778,7 +1792,7 @@ $w = [int]$args[2]
 $h = [int]$args[3]
 $manifestPath = $args[4]
 $selectedSlides = @($args[5].Split(',') | ForEach-Object { [int]$_ })
-${SHORT_LABEL_LAYOUT_SCRIPT}
+$extractLayers = $args[6] -eq 'layers'
 Add-Type -AssemblyName System.Drawing
 $ppt = $null
 $pres = $null
@@ -1819,10 +1833,12 @@ try {
     if ($selectedSlides -notcontains $idx) { continue }
     $num = $idx.ToString("D3")
 
-    Repair-ShortSlideLabels $slide
-    # Preserve text runs and font sizes; fit short labels within their existing containers.
     $fullFile = Join-Path $outDir ("slide_" + $num + ".png")
     $slide.Export($fullFile, "PNG", $w, $h)
+    if (-not $extractLayers) {
+      $manifest += [PSCustomObject]@{ index = $idx; bgFile = [IO.Path]::GetFileName($fullFile); missingFonts = $missingFonts; elements = @() }
+      continue
+    }
 
     # Measure PowerPoint's native Shape.Export DPI scale once using a known reference rect if needed,
     # or derive exact bounds from the shape/range coordinates + actual exported PNG aspect!
@@ -1920,6 +1936,8 @@ try {
         for ($j = $i + 1; $j -lt $clusters.Count; $j++) {
           $a = $clusters[$i]
           $b = $clusters[$j]
+          # A group authored in PowerPoint already defines a complete unit.
+          if ($a.kinds -contains 'group' -or $b.kinds -contains 'group') { continue }
           $pad = 6.0
           $overlapX = ($a.x1 - $pad -le $b.x2) -and ($a.x2 + $pad -ge $b.x1)
           $overlapY = ($a.y1 - $pad -le $b.y2) -and ($a.y2 + $pad -ge $b.y1)
@@ -2087,6 +2105,7 @@ try {
         String(height),
         manifestPath,
         requestedSlides.join(','),
+        motionPreset === 'none' ? 'flat' : 'layers',
       ],
       { timeout: 240000 }
     );
@@ -2160,7 +2179,7 @@ try {
           backgroundSvg: '',
           backgroundImageFile: ms.bgFile,
           renderSource: 'powerpoint-layers',
-          renderVersion: NATIVE_RENDER_VERSION,
+          renderVersion: motionPreset === 'none' ? undefined : NATIVE_RENDER_VERSION,
           missingFonts: ms.missingFonts || [],
           elements: choreographed,
           choreographedBy: 'auto',
@@ -2204,8 +2223,7 @@ async function tryRenderWithLibreOffice(
   expectedCount: number
 ): Promise<boolean> {
   const loCmd = await detectCommand(['soffice', 'libreoffice']);
-  const gsCmd = await detectCommand(GHOSTSCRIPT_CANDIDATES);
-  if (!loCmd || !gsCmd) return false;
+  if (!loCmd) return false;
 
   const tmpDir = path.resolve(slidesDir, `_lo_tmp_${Date.now()}`);
   fs.mkdirSync(tmpDir, { recursive: true });
@@ -2261,11 +2279,12 @@ export async function reRenderExistingProjectSlides(projectId: string): Promise<
   const theme = resolveThemeColors(themeEntry ? await themeEntry.async('string') : null);
   const now = Date.now();
 
-  for (let i = 0; i < slidePaths.length && i < project.slides.length; i++) {
-    const slidePath = slidePaths[i];
+  for (const slide of project.slides) {
+    const slidePath = slidePaths[slide.index - 1];
+    if (!slidePath || slide.visualOverride) continue;
     const slideXml = await zip.file(slidePath)!.async('string');
     const slideRels = await readRels(zip, slidePath);
-    const outName = `slide_${padSlideNumber(i + 1)}.png`;
+    const outName = `slide_${padSlideNumber(slide.index)}.png`;
     await renderSlideOoxmlToPng({
       zip,
       slidePath,
@@ -2276,11 +2295,11 @@ export async function reRenderExistingProjectSlides(projectId: string): Promise<
       canvasW: project.slideWidth,
       canvasH: project.slideHeight,
       theme,
-      slideIndex: i + 1,
+      slideIndex: slide.index,
       outputPath: resolveSafePath(slidesDir, outName),
     });
-    project.slides[i].imageFile = outName;
-    project.slides[i].imageUpdatedAt = now;
+    slide.imageFile = outName;
+    slide.imageUpdatedAt = now;
   }
 
   saveProject(project);
@@ -2290,7 +2309,8 @@ export async function reRenderExistingProjectSlides(projectId: string): Promise<
 export async function importPptxFile(
   pptxBuffer: Buffer,
   originalFileName: string,
-  onProgress?: (percent: number, message: string) => void
+  onProgress?: (percent: number, message: string) => void,
+  motionPreset: MotionPreset = 'none'
 ): Promise<ProjectData> {
   onProgress?.(5, 'Đang giải nén cấu trúc file PPTX...');
   const zip = await JSZip.loadAsync(pptxBuffer);
@@ -2394,13 +2414,13 @@ export async function importPptxFile(
     slidesMeta.length,
     canvasW,
     canvasH,
-    DEFAULT_VIDEO_SETTINGS.motionPreset || 'designer'
+    motionPreset
   );
 
   if (pptResult.ok) {
     renderEngine = 'powerpoint';
     sceneMetaMap = pptResult.sceneMetaMap;
-    onProgress?.(94, 'Đã kết xuất 100% chuẩn PowerPoint kèm tách lớp thực thể trong suốt.');
+    onProgress?.(94, 'Đã kết xuất slide bằng PowerPoint.');
   } else {
     const libreOfficeWorked = await tryRenderWithLibreOffice(savedPptxPath, slidesDir, slidesMeta.length);
 
@@ -2427,7 +2447,7 @@ export async function importPptxFile(
           slideIndex: sm.index,
           outputPath: outPath,
           sceneOutputPath: sceneOutPath,
-          motionPreset: DEFAULT_VIDEO_SETTINGS.motionPreset,
+          motionPreset,
           estimatedDuration: DEFAULT_VIDEO_SETTINGS.silentSlideDuration,
         });
         if (scene) {
@@ -2448,6 +2468,7 @@ export async function importPptxFile(
       title: sm.title,
       imageFile: `slide_${padSlideNumber(sm.index)}.png`,
       imageUpdatedAt: now,
+      hasPowerPointAnimation: /<p:timing(?:\s|>)/.test(sm.slideXml) && /<p:spTgt(?:\s|>)/.test(sm.slideXml),
       sceneFile: sMeta?.sceneFile,
       sceneElementCount: sMeta?.elementCount,
       motionChoreographedBy: sMeta ? 'auto' : undefined,
@@ -2469,7 +2490,7 @@ export async function importPptxFile(
     slideHeight: canvasH,
     renderEngine,
     globalVoice: { ...DEFAULT_VOICE_CONFIG },
-    videoSettings: { ...DEFAULT_VIDEO_SETTINGS },
+    videoSettings: { ...DEFAULT_VIDEO_SETTINGS, motionPreset },
     slides,
   };
 
@@ -2484,7 +2505,7 @@ export async function importPptxFile(
  */
 /** Render a changed slide from a separate PPTX copy; original project assets stay available. */
 export async function renderEditedSlide(project: ProjectData, pptxPath: string, outputDir: string, slideIndex: number): Promise<{ engine: RenderEngine; scene: SlideScene | null }> {
-  const native = await tryRenderWithPowerPoint(pptxPath, outputDir, project.slides.length, project.slideWidth, project.slideHeight, project.videoSettings.motionPreset || 'smooth', [slideIndex]);
+  const native = await tryRenderWithPowerPoint(pptxPath, outputDir, Math.max(...project.slides.map(slide => slide.index)), project.slideWidth, project.slideHeight, project.videoSettings.motionPreset || 'smooth', [slideIndex]);
   const prefix = 'slide_' + padSlideNumber(slideIndex);
   if (native.ok) {
     const scenePath = resolveSafePath(outputDir, prefix + '.scene.json');
@@ -2507,7 +2528,8 @@ export async function renderEditedSlide(project: ProjectData, pptxPath: string, 
   return { engine: 'ooxml', scene };
 }
 
-export async function ensureProjectScenes(project: ProjectData): Promise<ProjectData> {
+export async function ensureProjectScenes(project: ProjectData, preset = project.videoSettings.motionPreset || 'smooth'): Promise<ProjectData> {
+  if (preset === 'none') return project;
   // Live text is stored as exact browser-rendered layers. Never replace those layers
   // with a native render of the older PPTX copy.
   if (project.slides.some(s => s.textEditor?.snapshotFiles)) return project;
@@ -2515,7 +2537,8 @@ export async function ensureProjectScenes(project: ProjectData): Promise<Project
   const sourcePptxPath = resolveSafePath(getProjectDir(project.id), project.editedSourceFile || 'source.pptx');
 
   // Auto-upgrade OOXML or flat-PowerPoint projects to PowerPoint transparent per-shape PNG layers
-  const hasPptLayers = project.slides.every((s) => {
+  const nativeCandidates = project.slides.filter(s => !s.visualOverride);
+  const hasPptLayers = nativeCandidates.every((s) => {
     if (!s.sceneFile) return false;
     const p = resolveSafePath(slidesDir, s.sceneFile);
     if (!fs.existsSync(p)) return false;
@@ -2528,22 +2551,24 @@ export async function ensureProjectScenes(project: ProjectData): Promise<Project
   });
 
   if (
-    (project.renderEngine === 'ooxml' || (project.renderEngine === 'powerpoint' && !hasPptLayers)) &&
+    nativeCandidates.length > 0 && !hasPptLayers &&
+    (project.renderEngine === 'ooxml' || project.renderEngine === 'powerpoint') &&
     findWindowsPowerPointExe() &&
     fs.existsSync(sourcePptxPath)
   ) {
     const pptResult = await tryRenderWithPowerPoint(
       sourcePptxPath,
       slidesDir,
-      project.slides.length,
+      Math.max(...project.slides.map(slide => slide.index)),
       project.slideWidth || 1920,
       project.slideHeight || 1080,
-      project.videoSettings.motionPreset || 'designer'
+      preset,
+      nativeCandidates.map(s => s.index)
     );
     if (pptResult.ok) {
       const now = Date.now();
       project.renderEngine = 'powerpoint';
-      for (const slide of project.slides) {
+      for (const slide of nativeCandidates) {
         const sMeta = pptResult.sceneMetaMap.get(slide.index);
         slide.imageUpdatedAt = now;
         slide.sceneFile = sMeta?.sceneFile;
@@ -2563,7 +2588,7 @@ export async function ensureProjectScenes(project: ProjectData): Promise<Project
   }
 
   const needsExtraction = project.slides.some(
-    (s) => !s.sceneFile || !fs.existsSync(resolveSafePath(slidesDir, s.sceneFile))
+    (s) => !s.visualOverride && (!s.sceneFile || !fs.existsSync(resolveSafePath(slidesDir, s.sceneFile)))
   );
   if (!needsExtraction) return project;
   if (!fs.existsSync(sourcePptxPath)) return project;
@@ -2592,16 +2617,14 @@ export async function ensureProjectScenes(project: ProjectData): Promise<Project
   const themeEntry = zip.file('ppt/theme/theme1.xml');
   const themeXml = themeEntry ? await themeEntry.async('string') : null;
   const theme = resolveThemeColors(themeXml);
-  const preset = project.videoSettings.motionPreset || 'smooth';
-
   let updated = false;
-  for (let i = 0; i < project.slides.length && i < slidePaths.length; i++) {
-    const slide = project.slides[i];
+  for (const slide of project.slides) {
+    const slidePath = slidePaths[slide.index - 1];
+    if (!slidePath || slide.visualOverride) continue;
     const sceneFile = `slide_${padSlideNumber(slide.index)}.scene.json`;
     const sceneOutPath = resolveSafePath(slidesDir, sceneFile);
     if (slide.sceneFile && fs.existsSync(sceneOutPath)) continue;
 
-    const slidePath = slidePaths[i];
     const slideXml = await zip.file(slidePath)!.async('string');
     const slideRels = await readRels(zip, slidePath);
     const outPath = resolveSafePath(slidesDir, slide.imageFile);

@@ -93,6 +93,19 @@ export interface SlideVideoClip {
   height: number;
   hasAudio: boolean;
   muted: boolean;
+  parts?: VideoClipPart[];
+  replacesSlide?: boolean;
+}
+
+export interface VideoClipPart {
+  start: number;
+  end: number;
+}
+
+export interface VideoClipEdit {
+  fileName: string;
+  parts?: VideoClipPart[] | null;
+  replacesSlide?: boolean;
 }
 
 export interface AudioEdit {
@@ -102,7 +115,9 @@ export interface AudioEdit {
 }
 
 export interface SlideItem {
+  hasPowerPointAnimation?: boolean;
   audioEdit?: AudioEdit;
+  audioParts?: AudioEdit[]; // Explicit timeline clips. An empty list excludes this narration.
   durationOverride?: number; // Seconds for slide presentation, before any demo clip.
   videoClip?: SlideVideoClip; // Plays after the visual slide presentation; narration is independent.
   id: string;
@@ -179,6 +194,7 @@ export interface ProjectData {
   globalVoice: VoiceConfig;
   videoSettings: VideoSettings;
   slides: SlideItem[];
+  slideListRevision?: number; // Incremented when a slide is removed; PPTX slide indices remain stable.
   lastExportFile?: string;
   lastExportAt?: number;
   lastExportResolution?: VideoResolution;
@@ -383,7 +399,35 @@ export function getSlidePresentationDuration(slide: SlideItem, settings: VideoSe
 }
 
 export function getSlideEffectiveDuration(slide: SlideItem, settings: VideoSettings): number {
-  return getSlidePresentationDuration(slide, settings) + (slide.videoClip?.duration || 0);
+  return getSlideVideoStart(slide, settings) + (slide.videoClip ? getVideoClipDuration(slide.videoClip) : 0);
+}
+
+export function getSlideVideoStart(slide: SlideItem, settings: VideoSettings): number {
+  return slide.videoClip?.replacesSlide ? 0 : getSlidePresentationDuration(slide, settings);
+}
+
+export const MIN_VIDEO_PART_DURATION = 0.1;
+export const MAX_VIDEO_PARTS = 32;
+
+export function getVideoClipParts(clip: SlideVideoClip): VideoClipPart[] {
+  return clip.parts ?? [{ start: 0, end: clip.duration }];
+}
+
+export function getVideoClipDuration(clip: SlideVideoClip): number {
+  return getVideoClipParts(clip).reduce((total, part) => total + part.end - part.start, 0);
+}
+
+export function getVideoClipFrame(clip: SlideVideoClip, elapsed: number) {
+  const parts = getVideoClipParts(clip);
+  let offset = Math.max(0, elapsed);
+  for (const [index, part] of parts.entries()) {
+    const length = part.end - part.start;
+    if (offset < length || index === parts.length - 1) {
+      return { index, part, time: part.start + Math.min(length, offset), ended: offset >= length };
+    }
+    offset -= length;
+  }
+  return null;
 }
 
 export interface TimelineSegment {
@@ -396,20 +440,33 @@ export interface TimelineSegment {
   audioEnd: number;
   audioSourceStart: number;
   audioSourceEnd: number;
+  audioClips: TimelineAudioClip[];
+}
+export interface TimelineAudioClip extends AudioEdit {
+  id: string;
+  part: number;
+  slide: SlideItem;
+  endTime: number;
 }
 export const MIN_AUDIO_DURATION = 0.1;
 export const MAX_AUDIO_START = 86400;
+export const MAX_AUDIO_PARTS = 32;
+
+export function normalizeAudioEdit(input: unknown, sourceDuration: number): AudioEdit | null {
+  const edit = input as Partial<AudioEdit> | null;
+  if (!edit || !(sourceDuration > 0)) return null;
+  const { timelineStart, trimStart, trimEnd } = edit;
+  if (typeof timelineStart !== 'number' || !Number.isFinite(timelineStart) || timelineStart < 0 || timelineStart > MAX_AUDIO_START ||
+      typeof trimStart !== 'number' || !Number.isFinite(trimStart) || trimStart < 0 ||
+      typeof trimEnd !== 'number' || !Number.isFinite(trimEnd) || trimEnd > sourceDuration + 0.001) return null;
+  const end = Math.min(trimEnd, sourceDuration);
+  return end - trimStart >= Math.min(MIN_AUDIO_DURATION, sourceDuration) - 0.00001 ? { timelineStart, trimStart, trimEnd: end } : null;
+}
 
 export function getAudioEdit(slide: SlideItem, defaultStart: number): AudioEdit | null {
   if (!slide.audioFile || !slide.audioDuration || slide.audioDuration <= 0) return null;
   const sourceDuration = slide.audioDuration;
-  const edit = slide.audioEdit;
-  if (edit && Number.isFinite(edit.timelineStart) && edit.timelineStart >= 0 && edit.timelineStart <= MAX_AUDIO_START &&
-    Number.isFinite(edit.trimStart) && Number.isFinite(edit.trimEnd) && edit.trimStart >= 0 &&
-    edit.trimEnd <= sourceDuration + 0.001 && edit.trimEnd - edit.trimStart >= Math.min(MIN_AUDIO_DURATION, sourceDuration) - 0.001) {
-    return { ...edit, trimEnd: Math.min(edit.trimEnd, sourceDuration) };
-  }
-  return { timelineStart: defaultStart, trimStart: 0, trimEnd: sourceDuration };
+  return normalizeAudioEdit(slide.audioEdit, sourceDuration) ?? { timelineStart: defaultStart, trimStart: 0, trimEnd: sourceDuration };
 }
 
 export function buildProjectTimeline(slides: SlideItem[], settings: VideoSettings): { segments: TimelineSegment[]; totalDuration: number; visualDuration: number } {
@@ -421,11 +478,17 @@ export function buildProjectTimeline(slides: SlideItem[], settings: VideoSetting
     if (previous && settings.transition !== 'none') cursor -= Math.min(Math.max(0, settings.transitionDuration), previous.duration * 0.4, duration * 0.4);
     const startTime = Math.max(0, cursor);
     const audio = getAudioEdit(slide, startTime + settings.preDelay);
+    const parts = audio ? (slide.audioParts ?? [audio]) : [];
+    const audioClips = parts.flatMap((part, index) => {
+      const bounds = normalizeAudioEdit(part, slide.audioDuration ?? 0);
+      return bounds ? [{ ...bounds, id: `${slide.id}:${index}`, part: index, slide, endTime: bounds.timelineStart + bounds.trimEnd - bounds.trimStart }] : [];
+    });
     segments.push({ slide, startTime, endTime: startTime + duration, duration,
-      clipStart: startTime + getSlidePresentationDuration(slide, settings),
-      audioStart: audio?.timelineStart ?? startTime,
-      audioEnd: audio ? audio.timelineStart + audio.trimEnd - audio.trimStart : startTime,
-      audioSourceStart: audio?.trimStart ?? 0, audioSourceEnd: audio?.trimEnd ?? 0,
+      clipStart: startTime + getSlideVideoStart(slide, settings),
+      audioStart: audioClips[0]?.timelineStart ?? startTime,
+      audioEnd: audioClips.length ? Math.max(...audioClips.map(clip => clip.endTime)) : startTime,
+      audioSourceStart: audioClips[0]?.trimStart ?? 0, audioSourceEnd: audioClips[0]?.trimEnd ?? 0,
+      audioClips,
     });
     cursor = startTime + duration;
   }
@@ -435,7 +498,7 @@ export function buildProjectTimeline(slides: SlideItem[], settings: VideoSetting
 // Freeze existing narration positions before any visual edit; slide resizing never trims voice.
 export function freezeAudioPlacements(project: ProjectData): void {
   for (const segment of buildProjectTimeline(project.slides, project.videoSettings).segments) {
-    if (segment.slide.audioFile && segment.slide.audioDuration) {
+    if (segment.audioClips.length && !segment.slide.audioParts) {
       segment.slide.audioEdit = { timelineStart: segment.audioStart, trimStart: segment.audioSourceStart, trimEnd: segment.audioSourceEnd };
     }
   }

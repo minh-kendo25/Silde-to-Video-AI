@@ -1,3 +1,4 @@
+import { useTranslation } from '../i18n';
 import type { ReactNode } from 'react';
 import { STUDIO_TOOLS, type StudioTool } from './WorkspaceRail';
 import { getAudioZipDownloadUrl } from '../services/api';
@@ -27,6 +28,7 @@ import {
   STYLE_OPTIONS,
   VOICE_OPTIONS,
   formatTimecode,
+  getVideoClipDuration,
   padSlideNumber,
   type LanguageHint,
   type MotionPreset,
@@ -36,6 +38,7 @@ import {
   type SpeakingStyle,
   type VoiceConfig,
   type VoiceName,
+  type VideoClipEdit,
 } from '../types/project';
 import { getSlideAudioUrl } from '../services/api';
 import { TextEditorPanel, type TextEditorPanelProps } from './TextEditorPanel';
@@ -51,7 +54,10 @@ interface InspectorPanelProps {
   onUploadVideo: (index: number, file: File) => Promise<void>;
   onRemoveVideo: (index: number) => Promise<void>;
   onMuteVideo: (index: number, muted: boolean) => Promise<void>;
-  onPreviewVideo: (index: number) => void;
+  onPreviewVideo: (index: number, offset?: number) => void;
+  onEditVideo: (index: number, edit: VideoClipEdit) => Promise<void>;
+  onImportPowerPointVideo: (index: number) => Promise<void>;
+  currentTime: number;
   textEditor: TextEditorPanelProps;
   project: ProjectData;
   slide: SlideItem | null;
@@ -74,7 +80,7 @@ interface InspectorPanelProps {
 
 export function InspectorPanel({
   activeTool, mediaActions, onGenerateAllAudio, batchActive, onOpenApiSettings,
-  onUploadVideo, onRemoveVideo, onMuteVideo, onPreviewVideo, onSetDuration, onSetAudioEdit,
+  onUploadVideo, onRemoveVideo, onMuteVideo, onPreviewVideo, onEditVideo, onImportPowerPointVideo, currentTime, onSetDuration, onSetAudioEdit,
   textEditor,
   project,
   slide,
@@ -90,6 +96,7 @@ export function InspectorPanel({
   onChoreographSlide,
   onChoreographAll,
 }: InspectorPanelProps) {
+  const t = useTranslation();
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [audioPlaying, setAudioPlaying] = useState(false);
   const [audioCurrent, setAudioCurrent] = useState(0);
@@ -111,9 +118,7 @@ export function InspectorPanel({
 
   if (!slide) {
     return (
-      <aside className="w-[356px] shrink-0 border-l border-slate-200 dark:border-[#243044] bg-white dark:bg-[#121824] flex items-center justify-center p-6 text-xs text-slate-400">
-        Chọn một slide để chỉnh sửa Speaker Notes và tạo giọng đọc AI.
-      </aside>
+      <aside className="w-[356px] shrink-0 border-l border-slate-200 dark:border-[#243044] bg-white dark:bg-[#121824] flex items-center justify-center p-6 text-xs text-slate-400">{t("Chọn một slide để chỉnh sửa Speaker Notes và tạo giọng đọc AI.")}</aside>
     );
   }
 
@@ -125,6 +130,8 @@ export function InspectorPanel({
 
   const isNotesModifiedFromOriginal = slide.notes !== slide.originalNotes;
   const wordCount = slide.notes.trim() ? slide.notes.trim().split(/\s+/).length : 0;
+  const tool = STUDIO_TOOLS.find(option => option.id === activeTool);
+  const slideNumber = project.slides.findIndex(item => item.id === slide.id) + 1;
 
   function handleVoiceFieldChange(patch: Partial<VoiceConfig>) {
     const nextVoice: VoiceConfig = { ...activeVoice, ...patch };
@@ -150,13 +157,17 @@ export function InspectorPanel({
   }
 
   return (
-    <aside aria-label="Thuộc tính công cụ" className="studio-inspector w-[340px] shrink-0 border-l border-slate-200 dark:border-white/10 bg-white dark:bg-[#17191d] flex flex-col min-h-0 overflow-y-auto">
-      <header className="sticky top-0 z-10 px-5 py-4 border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#17191d]"><p className="studio-eyebrow">SLIDE {String(slide.index).padStart(2, '0')}</p><h2 className="text-sm font-semibold mt-1.5">{STUDIO_TOOLS.find(t => t.id === activeTool)?.title}</h2><p className="text-[11px] text-slate-500 leading-relaxed mt-1.5">{STUDIO_TOOLS.find(t => t.id === activeTool)?.detail}</p></header>
-      {activeTool === 'slide' && <><SlideTimingPanel key={`${project.id}:${slide.id}`} slide={slide} settings={project.videoSettings} onChange={onSetDuration} /><div className="p-5 space-y-3 text-xs"><div className="flex justify-between text-slate-500"><span>Kích thước</span><span>{project.slideWidth} × {project.slideHeight}</span></div><div className="flex justify-between text-slate-500"><span>Video demo</span><span>{slide.videoClip ? formatTimecode(slide.videoClip.duration) : 'Chưa thêm'}</span></div><p className="text-slate-500 leading-relaxed">Chọn Media để thêm video demo. Chọn Voice để chỉnh lời đọc và cắt track âm thanh độc lập.</p><button className="studio-secondary w-full justify-center" onClick={() => onExportSingleSlide(slide.index)} disabled={isExportingSlide}>Xuất MP4 riêng slide</button></div></>}
-      {activeTool === 'media' && <>{mediaActions}<SlideVideoPanel key={slide.id} project={project} slide={slide} onUpload={onUploadVideo} onRemove={onRemoveVideo} onMute={onMuteVideo} onPreview={onPreviewVideo} /></>}
+    <aside aria-label={t("Thuộc tính công cụ")} className="studio-inspector w-[340px] shrink-0 border-l border-slate-200 dark:border-white/10 bg-white dark:bg-[#17191d] flex flex-col min-h-0 overflow-y-auto">
+      <header className="sticky top-0 z-10 px-5 py-4 border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#17191d]">
+        <p className="studio-eyebrow">SLIDE {String(slideNumber).padStart(2, '0')}</p>
+        <h2 className="text-sm font-semibold mt-1.5">{t(tool?.title ?? '')}</h2>
+        <p className="text-[11px] text-slate-500 leading-relaxed mt-1.5">{t(tool?.detail ?? '')}</p>
+      </header>
+      {activeTool === 'slide' && <>{!slide.videoClip?.replacesSlide && <SlideTimingPanel key={`${project.id}:${slide.id}`} slide={slide} settings={project.videoSettings} onChange={onSetDuration} />}<div className="p-5 space-y-3 text-xs"><div className="flex justify-between text-slate-500"><span>{t("Kích thước")}</span><span>{t("{0} × {1}", project.slideWidth, project.slideHeight)}</span></div><div className="flex justify-between text-slate-500"><span>Video</span><span>{slide.videoClip ? formatTimecode(getVideoClipDuration(slide.videoClip)) : t("Chưa thêm")}</span></div><p className="text-slate-500 leading-relaxed">{t("Chọn Media để thêm hoặc cắt video. Chọn Voice để chỉnh lời đọc và cắt track âm thanh độc lập.")}</p><button className="studio-secondary w-full justify-center" onClick={() => onExportSingleSlide(slide.index)} disabled={isExportingSlide}>{t("Xuất MP4 riêng slide")}</button></div></>}
+      {activeTool === 'media' && <>{mediaActions}<SlideVideoPanel key={slide.id} project={project} slide={slide} currentTime={currentTime} onUpload={onUploadVideo} onRemove={onRemoveVideo} onMute={onMuteVideo} onPreview={onPreviewVideo} onEdit={onEditVideo} onImportPowerPoint={onImportPowerPointVideo} /></>}
       {activeTool === 'text' && <TextEditorPanel {...textEditor} />}
       {activeTool === 'voice' && <>
-        <div className="p-4 border-b border-slate-200 dark:border-white/10"><button onClick={onOpenApiSettings} className="studio-secondary w-full justify-between"><span>Kết nối Gemini API key</span><span>↗</span></button></div>
+        <div className="p-4 border-b border-slate-200 dark:border-white/10"><button onClick={onOpenApiSettings} className="studio-secondary w-full justify-between"><span>{t("Kết nối Gemini API key")}</span><span>↗</span></button></div>
       {/* Section 1: Speaker Notes Editor */}
       <section className="p-4 border-b border-slate-200 dark:border-[#243044] space-y-2.5">
         <div className="flex items-center justify-between gap-2">
@@ -170,18 +181,18 @@ export function InspectorPanel({
               <button
                 type="button"
                 onClick={() => onChangeNotes(slide.index, slide.originalNotes)}
-                title="Khôi phục nguyên văn Speaker Notes gốc từ file PPTX"
+                title={t("Khôi phục nguyên văn Speaker Notes gốc từ file PPTX")}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1A2232]"
               >
                 <RotateCcw className="w-3 h-3" />
-                <span>Gốc</span>
+                <span>{t("Gốc")}</span>
               </button>
             )}
             {slide.notes.length > 0 && (
               <button
                 type="button"
                 onClick={() => onChangeNotes(slide.index, '')}
-                title="Xóa toàn bộ ghi chú của slide này"
+                title={t("Xóa toàn bộ ghi chú của slide này")}
                 className="p-1 rounded text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -194,23 +205,19 @@ export function InspectorPanel({
           value={slide.notes}
           onChange={(e) => onChangeNotes(slide.index, e.target.value)}
           rows={6}
-          placeholder="Nhập hoặc chỉnh sửa lời thuyết trình (Speaker Notes) cho slide này..."
+          placeholder={t("Nhập hoặc chỉnh sửa lời thuyết trình (Speaker Notes) cho slide này...")}
           className="w-full rounded-lg border border-slate-200 dark:border-[#2A374E] bg-slate-50 dark:bg-[#0B0F17] px-3 py-2.5 text-[13px] leading-relaxed text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-blue-500 resize-y"
         />
 
         <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
-          <span>
-            {wordCount} từ · {slide.notes.length} ký tự
-          </span>
-          <span>{slide.originalNotes.trim() ? 'Có ghi chú gốc' : 'Nhập thủ công'}</span>
+          <span>{t("{0} từ · {1} ký tự", wordCount, slide.notes.length)}</span>
+          <span>{slide.originalNotes.trim() ? t("Có ghi chú gốc") : t("Nhập thủ công")}</span>
         </div>
 
         {slide.audioStatus === 'stale' && (
           <div className="flex items-start gap-2 p-2.5 rounded-md border border-amber-300/70 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 text-[11px] text-amber-800 dark:text-amber-300">
             <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-            <span>
-              Speaker Notes đã thay đổi sau khi tạo audio. Hãy nhấn Tạo lại Audio để đồng bộ lời thoại mới.
-            </span>
+            <span>{t("Speaker Notes đã thay đổi sau khi tạo audio. Hãy nhấn Tạo lại Audio để đồng bộ lời thoại mới.")}</span>
           </div>
         )}
       </section>
@@ -238,17 +245,17 @@ export function InspectorPanel({
           {isGeneratingAudio ? (
             <>
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>Đang tạo giọng đọc AI...</span>
+              <span>{t("Đang tạo giọng đọc AI...")}</span>
             </>
           ) : slide.audioFile ? (
             <>
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>Tạo lại Audio cho Slide {slide.index}</span>
+              <span>{t("Tạo lại Audio cho Slide {0}", slide.index)}</span>
             </>
           ) : (
             <>
               <Volume2 className="w-3.5 h-3.5" />
-              <span>Tạo Audio cho Slide {slide.index}</span>
+              <span>{t("Tạo Audio cho Slide {0}", slide.index)}</span>
             </>
           )}
         </button>
@@ -256,7 +263,7 @@ export function InspectorPanel({
         {slide.audioStatus === 'error' && slide.audioError && (
           <div className="flex items-start gap-2 p-2.5 rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-[11px] text-red-700 dark:text-red-300">
             <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-            <span>{slide.audioError}</span>
+            <span>{t(slide.audioError)}</span>
           </div>
         )}
 
@@ -283,7 +290,7 @@ export function InspectorPanel({
                 type="button"
                 onClick={toggleSlideAudioPlay}
                 className="w-8 h-8 rounded-md bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center shrink-0 transition-colors"
-                aria-label={audioPlaying ? 'Tạm dừng audio' : 'Nghe thử audio'}
+                aria-label={audioPlaying ? t("Tạm dừng audio") : t("Nghe thử audio")}
               >
                 {audioPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
               </button>
@@ -317,7 +324,7 @@ export function InspectorPanel({
                   className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded text-[11px] font-medium border border-slate-200 dark:border-[#2B384F] bg-white dark:bg-[#161E2E] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1E293B] transition-colors"
                 >
                   <Download className="w-3 h-3" />
-                  <span>Tải WAV</span>
+                  <span>{t("Tải WAV")}</span>
                 </a>
               )}
               <button
@@ -331,7 +338,7 @@ export function InspectorPanel({
                 ) : (
                   <Film className="w-3 h-3" />
                 )}
-                <span>Xuất MP4 slide</span>
+                <span>{t("Xuất MP4 slide")}</span>
               </button>
             </div>
           </div>
@@ -339,8 +346,8 @@ export function InspectorPanel({
           <div className="rounded-lg border border-dashed border-slate-200 dark:border-[#243044] p-3 text-center space-y-2">
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               {slide.notes.trim()
-                ? 'Nhấn nút phía trên để tạo file WAV giọng đọc AI cho slide này.'
-                : 'Slide này chưa có ghi chú. Khi xuất video, slide sẽ hiển thị theo thời lượng mặc định không tiếng.'}
+                ? t("Nhấn nút phía trên để tạo file WAV giọng đọc AI cho slide này.")
+                : t("Slide này chưa có ghi chú. Khi xuất video, slide sẽ hiển thị theo thời lượng mặc định không tiếng.")}
             </p>
             <button
               type="button"
@@ -353,19 +360,17 @@ export function InspectorPanel({
               ) : (
                 <Film className="w-3 h-3" />
               )}
-              <span>Xuất MP4 riêng slide này</span>
+              <span>{t("Xuất MP4 riêng slide này")}</span>
             </button>
           </div>
         )}
       </section>
 
-      <details className="border-t border-slate-200 dark:border-white/10"><summary className="px-4 py-3 text-xs font-semibold cursor-pointer">Thiết lập giọng đọc · {activeVoice.voiceName}</summary>
+      <details className="border-t border-slate-200 dark:border-white/10"><summary className="px-4 py-3 text-xs font-semibold cursor-pointer">{t("Thiết lập giọng đọc · {0}", activeVoice.voiceName)}</summary>
       {/* Section 2: AI Voice Settings (Global vs Per-Slide Override) */}
       <section className="p-4 border-b border-slate-200 dark:border-[#243044] space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-            Cấu hình Giọng đọc AI
-          </h3>
+          <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">{t("Cấu hình Giọng đọc AI")}</h3>
         </div>
 
         {/* Scope toggle: Global vs Custom per slide */}
@@ -378,9 +383,7 @@ export function InspectorPanel({
                 ? 'bg-white dark:bg-[#1E293B] text-slate-900 dark:text-slate-100 shadow-xs'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
-          >
-            Mặc định toàn bài
-          </button>
+          >{t("Mặc định toàn bài")}</button>
           <button
             type="button"
             onClick={() =>
@@ -391,16 +394,12 @@ export function InspectorPanel({
                 ? 'bg-white dark:bg-[#1E293B] text-blue-600 dark:text-blue-400 shadow-xs'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
-          >
-            Tùy chỉnh riêng slide
-          </button>
+          >{t("Tùy chỉnh riêng slide")}</button>
         </div>
 
         {/* Voice selector */}
         <div className="space-y-1">
-          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-            Giọng đọc (Gemini TTS)
-          </label>
+          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">{t("Giọng đọc (Gemini TTS)")}</label>
           <select
             value={activeVoice.voiceName}
             onChange={(e) => handleVoiceFieldChange({ voiceName: e.target.value as VoiceName })}
@@ -408,21 +407,19 @@ export function InspectorPanel({
           >
             {VOICE_OPTIONS.map((v) => (
               <option key={v.id} value={v.id}>
-                {v.label} — {v.genderLabel}
+                {v.label} — {t(v.genderLabel)}
               </option>
             ))}
           </select>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-            {selectedVoiceMeta.description}
+            {t(selectedVoiceMeta.description)}
           </p>
         </div>
 
         {/* Language & Style */}
         <div className="grid grid-cols-2 gap-2.5">
           <div className="space-y-1">
-            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-              Ngôn ngữ
-            </label>
+            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">{t("Ngôn ngữ")}</label>
             <select
               value={activeVoice.language}
               onChange={(e) => handleVoiceFieldChange({ language: e.target.value as LanguageHint })}
@@ -430,16 +427,14 @@ export function InspectorPanel({
             >
               {LANGUAGE_OPTIONS.map((l) => (
                 <option key={l.id} value={l.id}>
-                  {l.label}
+                  {t(l.label)}
                 </option>
               ))}
             </select>
           </div>
 
           <div className="space-y-1">
-            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-              Cách ngắt nghỉ
-            </label>
+            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">{t("Cách ngắt nghỉ")}</label>
             <select
               value={activeVoice.pauseStyle}
               onChange={(e) => handleVoiceFieldChange({ pauseStyle: e.target.value as PauseStyle })}
@@ -447,7 +442,7 @@ export function InspectorPanel({
             >
               {PAUSE_OPTIONS.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.label}
+                  {t(p.label)}
                 </option>
               ))}
             </select>
@@ -455,9 +450,7 @@ export function InspectorPanel({
         </div>
 
         <div className="space-y-1">
-          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-            Phong cách đọc
-          </label>
+          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">{t("Phong cách đọc")}</label>
           <select
             value={activeVoice.style}
             onChange={(e) => handleVoiceFieldChange({ style: e.target.value as SpeakingStyle })}
@@ -465,7 +458,7 @@ export function InspectorPanel({
           >
             {STYLE_OPTIONS.map((s) => (
               <option key={s.id} value={s.id}>
-                {s.label}
+                {t(s.label)}
               </option>
             ))}
           </select>
@@ -474,7 +467,7 @@ export function InspectorPanel({
         {/* Speed slider */}
         <div className="space-y-1">
           <div className="flex items-center justify-between text-[11px]">
-            <span className="font-medium text-slate-600 dark:text-slate-400">Tốc độ đọc</span>
+            <span className="font-medium text-slate-600 dark:text-slate-400">{t("Tốc độ đọc")}</span>
             <span className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100">
               {activeVoice.speed.toFixed(2)}x
             </span>
@@ -489,30 +482,28 @@ export function InspectorPanel({
             className="w-full h-1.5 accent-blue-600 cursor-pointer"
           />
           <div className="flex justify-between text-[10px] font-mono-tabular text-slate-400">
-            <span>0.75x Chậm</span>
-            <span>1.00x Chuẩn</span>
+            <span>{t("0.75x Chậm")}</span>
+            <span>{t("1.00x Chuẩn")}</span>
             <span>1.50x Nhanh</span>
           </div>
         </div>
 
         {/* Optional custom reading instruction */}
         <div className="space-y-1">
-          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-            Ghi chú phong cách bổ sung (tùy chọn)
-          </label>
+          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">{t("Ghi chú phong cách bổ sung (tùy chọn)")}</label>
           <input
             type="text"
             value={activeVoice.customStyleNote || ''}
             onChange={(e) => handleVoiceFieldChange({ customStyleNote: e.target.value })}
-            placeholder="VD: Nhấn mạnh các con số, giọng trang trọng..."
+            placeholder={t("VD: Nhấn mạnh các con số, giọng trang trọng...")}
             className="w-full rounded-md border border-slate-200 dark:border-[#2A374E] bg-slate-50 dark:bg-[#0B0F17] px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
           />
         </div>
       </section>
 
       </details>
-      <details className="border-t border-slate-200 dark:border-white/10"><summary className="px-4 py-3 text-xs font-semibold cursor-pointer">Vị trí và cắt track voice</summary><AudioTimingPanel key={`audio:${project.id}:${slide.id}`} project={project} slide={slide} onChange={onSetAudioEdit} /></details>
-      <section className="p-4 space-y-3 border-t border-slate-200 dark:border-white/10"><h3 className="text-xs font-semibold">Cả bài thuyết trình</h3><button className="studio-secondary w-full justify-center" disabled={batchActive || !project.slides.some(s => s.notes.trim() && s.audioStatus !== 'ready')} onClick={() => onGenerateAllAudio('pending')}>Tạo voice còn thiếu / cần cập nhật</button><details className="text-xs"><summary className="cursor-pointer text-slate-500 py-1">Tùy chọn hàng loạt</summary><button className="studio-secondary w-full justify-center mt-2" disabled={batchActive} onClick={() => onGenerateAllAudio('all')}>Tạo lại voice toàn bộ slide</button></details><a className="studio-secondary justify-center w-full" href={getAudioZipDownloadUrl(project.id)} download>Tải tất cả audio (.ZIP)</a></section>
+      <details className="border-t border-slate-200 dark:border-white/10"><summary className="px-4 py-3 text-xs font-semibold cursor-pointer">{t("Vị trí và cắt track voice")}</summary><AudioTimingPanel key={`audio:${project.id}:${slide.id}`} project={project} slide={slide} onChange={onSetAudioEdit} /></details>
+      <section className="p-4 space-y-3 border-t border-slate-200 dark:border-white/10"><h3 className="text-xs font-semibold">{t("Cả bài thuyết trình")}</h3><button className="studio-secondary w-full justify-center" disabled={batchActive || !project.slides.some(s => s.notes.trim() && s.audioStatus !== 'ready')} onClick={() => onGenerateAllAudio('pending')}>{t("Tạo voice còn thiếu / cần cập nhật")}</button><details className="text-xs"><summary className="cursor-pointer text-slate-500 py-1">{t("Tùy chọn hàng loạt")}</summary><button className="studio-secondary w-full justify-center mt-2" disabled={batchActive} onClick={() => onGenerateAllAudio('all')}>{t("Tạo lại voice toàn bộ slide")}</button></details><a className="studio-secondary justify-center w-full" href={getAudioZipDownloadUrl(project.id)} download>{t("Tải tất cả audio (.ZIP)")}</a></section>
       </>}
       {activeTool === 'motion' && <>
       {/* Section 4: Auto-Animation & AI Motion Choreography */}
@@ -520,12 +511,10 @@ export function InspectorPanel({
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <Wand2 className="w-3.5 h-3.5 text-blue-500" />
-            <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-              Chuyển động &amp; Animation
-            </h2>
+            <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">{t("Chuyển động & Animation")}</h2>
           </div>
           <span className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#1A2232] text-slate-600 dark:text-slate-300">
-            {slide.sceneElementCount ? `${slide.sceneElementCount} thực thể` : 'Ken Burns'}
+            {slide.sceneElementCount ? t("{0} thực thể", slide.sceneElementCount) : 'Ken Burns'}
             {slide.motionChoreographedBy === 'ai' ? ' · AI' : ''}
           </span>
         </div>
@@ -539,14 +528,14 @@ export function InspectorPanel({
                 type="button"
                 disabled={isChoreographing}
                 onClick={() => onUpdateMotionPreset(opt.id)}
-                title={opt.description}
+                title={t(opt.description)}
                 className={`px-2.5 py-1.5 rounded-md border text-[11px] font-medium text-left transition-colors ${
                   active
                     ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
                     : 'border-slate-200 dark:border-[#2B384F] bg-slate-50 dark:bg-[#0B0F17] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-[#3A4D6D]'
                 }`}
               >
-                {opt.label}
+                {t(opt.label)}
               </button>
             );
           })}
@@ -564,7 +553,7 @@ export function InspectorPanel({
             ) : (
               <Sparkles className="w-3 h-3" />
             )}
-            <span>AI biên đạo slide</span>
+            <span>{t("AI biên đạo slide")}</span>
           </button>
           <button
             type="button"
@@ -577,13 +566,11 @@ export function InspectorPanel({
             ) : (
               <Wand2 className="w-3 h-3 text-blue-500" />
             )}
-            <span>AI toàn bộ</span>
+            <span>{t("AI toàn bộ")}</span>
           </button>
         </div>
 
-        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-          Mỗi thực thể (tiêu đề, văn bản, hình ảnh, bảng) tự động có hiệu ứng xuất hiện &amp; chuyển động mượt khớp lời thoại ở cả bản Xem trước Video và file MP4 xuất ra.
-        </p>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">{t("Mỗi thực thể (tiêu đề, văn bản, hình ảnh, bảng) tự động có hiệu ứng xuất hiện & chuyển động mượt khớp lời thoại ở cả bản Xem trước Video và file MP4 xuất ra.")}</p>
       </section>
       </>}
     </aside>

@@ -1,3 +1,4 @@
+import { useTranslation } from '../i18n';
 import { TimelineNarration } from './TimelineNarration';
 import { TimelineVideo } from './TimelineVideo';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -17,6 +18,7 @@ import {
   formatTimecode,
   buildProjectTimeline,
   getSlidePresentationDuration,
+  getSlideVideoStart,
   type MotionPreset,
   type ProjectData,
   type SlideItem,
@@ -41,6 +43,7 @@ export function buildTimelineSegments(project: ProjectData) {
 }
 
 interface PreviewStageProps {
+  advanced?: boolean;
   textEditing: boolean;
   textBoxes: EditableTextBox[];
   selectedTextId: string | null;
@@ -60,6 +63,7 @@ interface PreviewStageProps {
 }
 
 export function PreviewStage({
+  advanced = true,
   textEditing,
   textBoxes,
   selectedTextId,
@@ -77,6 +81,7 @@ export function PreviewStage({
   onPlayPause,
   onSeekTime,
 }: PreviewStageProps) {
+  const t = useTranslation();
   const rafRef = useRef<number | null>(null);
   const playAnchorWallRef = useRef<number>(0);
   const playAnchorTimeRef = useRef<number>(0);
@@ -126,7 +131,7 @@ export function PreviewStage({
       setSceneCache((prev) => ({ ...prev, [activeSceneKey]: scene }));
     });
 
-    const nextSlide = project.slides.find((s) => s.index === displayedSlide.index + 1);
+    const nextSlide = project.slides[project.slides.findIndex(slide => slide.id === displayedSlide.id) + 1];
     if (nextSlide) {
       const nextKey = `${project.id}:${nextSlide.index}:${project.updatedAt}:${motionPreset}`;
       if (!Object.prototype.hasOwnProperty.call(sceneCache, nextKey)) {
@@ -148,7 +153,8 @@ export function PreviewStage({
   }, [previewMode, activeSegment, currentTime]);
 
   const activeSlideDuration = displayedSlide ? getSlidePresentationDuration(displayedSlide, project.videoSettings) : 4;
-  const showingClip = Boolean(previewMode === 'video' && displayedSlide?.videoClip && localSlideTime + 0.001 >= activeSlideDuration);
+  const clipOffset = displayedSlide ? localSlideTime - getSlideVideoStart(displayedSlide, project.videoSettings) : -1;
+  const showingClip = previewMode === 'video' && displayedSlide?.videoClip && clipOffset >= -0.001 ? displayedSlide.videoClip : null;
   const clipUrl = displayedSlide ? getSlideVideoUrl(project.id, displayedSlide) : null;
 
   const isPowerPointLayerScene = Boolean(
@@ -199,7 +205,7 @@ export function PreviewStage({
   }, [previewMode, motionPreset, activeScene, localSlideTime]);
 
   const motionPresetLabel =
-    MOTION_PRESET_OPTIONS.find((m) => m.id === motionPreset)?.label || 'Mượt mà';
+    t(MOTION_PRESET_OPTIONS.find(m => m.id === motionPreset)?.label || 'Mượt mà');
 
   // Keep selected slide synced while playing video preview
   useEffect(() => {
@@ -279,7 +285,9 @@ export function PreviewStage({
 
   return (
     <main className="flex-1 min-w-0 flex flex-col bg-slate-100/70 dark:bg-[#0B0F17] min-h-0">
-      {segments.filter(segment => segment.slide.audioFile).map(segment => <TimelineNarration key={`${project.id}:${segment.slide.id}:${segment.slide.audioGeneratedAt}`} src={getSlideAudioUrl(project.id, segment.slide)!} start={segment.audioStart} end={segment.audioEnd} sourceStart={segment.audioSourceStart} time={currentTime} playing={isPlaying && previewMode === 'video'} muted={isMuted} label={`Voice slide ${segment.slide.index}`} />)}
+      {previewMode === 'video' && isPlaying && segments.flatMap(segment => segment.audioClips)
+        .filter(clip => currentTime >= clip.timelineStart - 0.5 && currentTime < clip.endTime)
+        .map(clip => <TimelineNarration key={`${project.id}:${clip.id}:${clip.slide.audioGeneratedAt}`} src={getSlideAudioUrl(project.id, clip.slide)!} start={clip.timelineStart} end={clip.endTime} sourceStart={clip.trimStart} time={currentTime} playing muted={isMuted} label={`Voice slide ${clip.slide.index}`} />)}
 
       {/* Stage Sub-header */}
       <div className="min-h-11 px-4 py-2 border-b border-slate-200 dark:border-[#243044] bg-white/80 dark:bg-[#101622] flex flex-wrap items-center justify-between gap-2 shrink-0">
@@ -298,7 +306,7 @@ export function PreviewStage({
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              Xem Slide
+              {t('Xem Slide')}
             </button>
             <button
               type="button"
@@ -308,31 +316,19 @@ export function PreviewStage({
                   ? 'bg-white dark:bg-[#1E293B] text-slate-900 dark:text-slate-100 shadow-xs'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
-            >
-              Xem trước Video
-            </button>
+            >{t("Xem trước Video")}</button>
           </div>
 
-          <button type="button" aria-pressed={textEditing} onClick={onToggleTextEditing} className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap ${textEditing ? 'bg-blue-600 text-white' : 'text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30'}`}>Chỉnh chữ</button>
+          <button type="button" aria-pressed={textEditing} onClick={onToggleTextEditing} className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap ${textEditing ? 'bg-blue-600 text-white' : 'text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30'}`}>{t("Chỉnh chữ")}</button>
           <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular truncate hidden sm:flex items-center gap-1.5">
             <span>
-              Slide {String(displayedSlide?.index || 1).padStart(2, '0')}/
+              Slide {String(project.slides.findIndex(slide => slide.id === displayedSlide?.id) + 1).padStart(2, '0')}/
               {String(project.slides.length).padStart(2, '0')}
             </span>
-            <span>·</span>
-            <span>
-              {project.slideWidth}×{project.slideHeight}
-            </span>
-            <span>·</span>
-            <span>
-              {project.renderEngine === 'powerpoint'
-                ? 'PowerPoint HD'
-                : project.renderEngine === 'libreoffice'
-                  ? 'LibreOffice'
-                  : project.renderEngine === 'pdf'
-                    ? 'PDF HD'
-                    : 'OOXML'}
-            </span>
+            {advanced && <>
+              <span>·</span><span>{project.slideWidth}×{project.slideHeight}</span><span>·</span>
+              <span>{project.renderEngine === 'powerpoint' ? 'PowerPoint HD' : project.renderEngine === 'libreoffice' ? 'LibreOffice' : project.renderEngine === 'pdf' ? 'PDF HD' : 'OOXML'}</span>
+            </>}
           </div>
         </div>
 
@@ -340,12 +336,10 @@ export function PreviewStage({
       </div>
 
       {activeScene?.missingFonts?.length ? (
-        <div className="px-5 py-2 text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30">
-          Thiếu font gốc: {activeScene.missingFonts.join(', ')}. Cài đúng font rồi nhập lại PPTX để giữ nguyên kiểu chữ.
-        </div>
+        <div className="px-5 py-2 text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30">{t("Thiếu font gốc: {0}. Cài đúng font rồi nhập lại PPTX để giữ nguyên kiểu chữ.", activeScene.missingFonts.join(', '))}</div>
       ) : null}
       {activeScene?.renderWarning ? (
-        <div className="px-5 py-2 text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30">{activeScene.renderWarning}</div>
+        <div className="px-5 py-2 text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30">{t(activeScene.renderWarning)}</div>
       ) : null}
       {/* Center Canvas Viewport */}
       <div className="flex-1 min-h-0 flex items-center justify-center p-5 overflow-hidden">
@@ -360,11 +354,11 @@ export function PreviewStage({
           >
             {transitioning && previousSegment && (
               <div className="absolute inset-0" style={sliding ? { transform: `translateX(${-transitionProgress * 100}%)` } : undefined}>
-                {previousSegment.slide.videoClip ? <TimelineVideo src={getSlideVideoUrl(project.id, previousSegment.slide)!} time={currentTime - previousSegment.clipStart} playing={isPlaying} muted={isMuted || previousSegment.slide.videoClip.muted} /> : <img src={getSlideImageUrl(project.id, previousSegment.slide)} alt="" className="w-full h-full object-contain" />}
+                {previousSegment.slide.videoClip && currentTime >= previousSegment.clipStart ? <TimelineVideo src={getSlideVideoUrl(project.id, previousSegment.slide)!} clip={previousSegment.slide.videoClip} time={currentTime - previousSegment.clipStart} playing={isPlaying} muted={isMuted || previousSegment.slide.videoClip.muted} /> : <img src={getSlideImageUrl(project.id, previousSegment.slide)} alt="" className="w-full h-full object-contain" />}
               </div>
             )}
             <div className="relative w-full h-full" style={incomingStyle}>
-            {showingClip && clipUrl ? <TimelineVideo key={clipUrl} src={clipUrl} time={localSlideTime - activeSlideDuration} playing={isPlaying} muted={isMuted || Boolean(displayedSlide.videoClip?.muted)} /> : textBackgroundFile && displayedSlide.index === selectedIndex && textBoxes.length ? (
+            {showingClip && clipUrl ? <TimelineVideo key={clipUrl} src={clipUrl} clip={showingClip} time={clipOffset} playing={isPlaying} muted={isMuted || showingClip.muted} /> : textBackgroundFile && displayedSlide.index === selectedIndex && textBoxes.length ? (
               <LiveTextStage projectId={project.id} width={project.slideWidth} height={project.slideHeight} backgroundFile={textBackgroundFile} boxes={textBoxes} selectedId={selectedTextId} onSelect={onSelectText} onChange={onChangeText} interactive={textEditing && previewMode === 'slide'} localTime={localSlideTime} duration={activeSlideDuration} preset={previewMode === 'video' ? motionPreset : 'none'} />
             ) : isPowerPointLayerScene && activeScene && activeScene.backgroundImageFile ? (
               <svg
@@ -560,15 +554,13 @@ export function PreviewStage({
 
             </div>
             {/* Active Motion Badge in Video Preview */}
-            {previewMode === 'video' && !showingClip && motionPreset !== 'none' && (
+            {advanced && previewMode === 'video' && !showingClip && motionPreset !== 'none' && (
               <div className="absolute top-3 left-3 pointer-events-none">
                 <div className="px-2.5 py-1 rounded-md bg-black/65 border border-white/15 text-[11px] text-slate-100 backdrop-blur-xs flex items-center gap-1.5">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                   <span>{motionPresetLabel}</span>
                   {activeScene && activeScene.elements.length > 0 && (
-                    <span className="text-slate-300 font-mono-tabular">
-                      · {activeScene.elements.length} thực thể
-                    </span>
+                    <span className="text-slate-300 font-mono-tabular">{t("· {0} thực thể", activeScene.elements.length)}</span>
                   )}
                 </div>
               </div>
@@ -577,23 +569,21 @@ export function PreviewStage({
             {/* Notice when previewing a slide that doesn't have AI audio generated yet */}
             {previewMode === 'video' && !showingClip && !displayedSlide.audioFile && (
               <div className="absolute top-3 left-3 right-3 flex items-center justify-center pointer-events-none">
-                <div className="px-3 py-1.5 rounded-md bg-black/75 border border-white/15 text-xs text-amber-200 backdrop-blur-xs">
-                  Slide {displayedSlide.index} chưa tạo giọng đọc AI — hãy nhấn &quot;Tạo Audio&quot; hoặc &quot;Tạo tất cả Audio&quot; trên thanh công cụ để nghe tiếng.
-                </div>
+                <div className="px-3 py-1.5 rounded-md bg-black/75 border border-white/15 text-xs text-amber-200 backdrop-blur-xs">{t("Slide {0} chưa tạo giọng đọc AI — hãy nhấn \"Tạo Audio\" hoặc \"Tạo tất cả Audio\" trên thanh công cụ để nghe tiếng.", displayedSlide.index)}</div>
               </div>
             )}
 
             {/* Subtle caption bar during Video Preview if playing */}
-            {previewMode === 'video' && !showingClip && displayedSlide.notes.trim() && (
+            {advanced && previewMode === 'video' && !showingClip && displayedSlide.notes.trim() && (
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent px-5 pt-8 pb-3 pointer-events-none">
-                <p className="text-xs sm:text-sm text-white/95 line-clamp-2 leading-relaxed">
+                <p className="text-xs sm:text-sm text-white/95 line-clamp-2 leading-relaxed" title={displayedSlide.notes}>
                   {displayedSlide.notes}
                 </p>
               </div>
             )}
           </div>
         ) : (
-          <div className="text-sm text-slate-500">Không có slide để hiển thị.</div>
+          <div className="text-sm text-slate-500">{t("Không có slide để hiển thị.")}</div>
         )}
       </div>
 
@@ -604,7 +594,7 @@ export function PreviewStage({
             type="button"
             onClick={() => jumpToSlideOffset(-1)}
             disabled={!displayedSlide || displayedSlide.index <= 1}
-            title="Slide trước"
+            title={t("Slide trước")}
             className="p-1.5 rounded text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1A2232] disabled:opacity-40"
           >
             <SkipBack className="w-4 h-4" />
@@ -625,12 +615,12 @@ export function PreviewStage({
             {isPlaying && previewMode === 'video' ? (
               <>
                 <Pause className="w-3.5 h-3.5" />
-                <span>Tạm dừng</span>
+                <span>{t("Tạm dừng")}</span>
               </>
             ) : (
               <>
                 <Play className="w-3.5 h-3.5" />
-                <span>Phát thử</span>
+                <span>{t("Phát thử")}</span>
               </>
             )}
           </button>
@@ -639,7 +629,7 @@ export function PreviewStage({
             type="button"
             onClick={() => jumpToSlideOffset(1)}
             disabled={!displayedSlide || displayedSlide.index >= project.slides.length}
-            title="Slide tiếp theo"
+            title={t("Slide tiếp theo")}
             className="p-1.5 rounded text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1A2232] disabled:opacity-40"
           >
             <SkipForward className="w-4 h-4" />
@@ -651,7 +641,7 @@ export function PreviewStage({
               onSeekTime(0);
               if (project.slides[0]) onSelectSlide(project.slides[0].index);
             }}
-            title="Về đầu video"
+            title={t("Về đầu video")}
             className="p-1.5 rounded text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1A2232]"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -673,7 +663,7 @@ export function PreviewStage({
               const nextT = parseFloat(e.target.value);
               onSeekTime(nextT);
             }}
-            aria-label="Thanh tua xem trước video"
+            aria-label={t("Thanh tua xem trước video")}
             className="flex-1 h-1.5 accent-blue-600 cursor-pointer"
           />
           <span className="font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400 w-12">
@@ -684,7 +674,7 @@ export function PreviewStage({
         <button
           type="button"
           onClick={() => setIsMuted((m) => !m)}
-          title={isMuted ? 'Bật âm thanh' : 'Tắt âm thanh'}
+          title={isMuted ? t("Bật âm thanh") : t("Tắt âm thanh")}
           className="p-1.5 rounded text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1A2232]"
         >
           {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}

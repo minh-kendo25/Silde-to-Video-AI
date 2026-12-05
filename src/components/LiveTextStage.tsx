@@ -1,3 +1,4 @@
+import { useTranslation } from '../i18n';
 import { useEffect, useRef, useState } from 'react';
 import type { EditableTextBox, TextBoxEdit, MotionPreset } from '../types/project';
 import { autoChoreographElements, computeElementMotionFrame } from '../utils/slideMotion';
@@ -20,6 +21,7 @@ interface Props {
   preset?: MotionPreset;
 }
 export function LiveTextStage({ projectId, width, height, backgroundFile, boxes, selectedId, onSelect, onChange, interactive = true, localTime = 0, duration = 4, preset = 'smooth' }: Props) {
+  const t = useTranslation();
   const svgRef = useRef<SVGSVGElement>(null);
   const drag = useRef<{ id: string; handle: ResizeHandle; x: number; y: number; rect: EditableTextBox['bbox'] } | null>(null);
   const [handleSize, setHandleSize] = useState(24);
@@ -44,7 +46,7 @@ export function LiveTextStage({ projectId, width, height, backgroundFile, boxes,
   const positions: [ResizeHandle, number, number][] = selected ? [
     ['nw', 0, 0], ['n', 0.5, 0], ['ne', 1, 0], ['e', 1, 0.5], ['se', 1, 1], ['s', 0.5, 1], ['sw', 0, 1], ['w', 0, 0.5],
   ] : [];
-  return <svg ref={svgRef} aria-label={interactive ? 'Chỉnh chữ trực tiếp trên slide' : 'Xem trước chữ đã chỉnh'} viewBox={`0 0 ${width} ${height}`} className={`absolute inset-0 w-full h-full touch-none select-none ${interactive ? 'z-20' : 'pointer-events-none'}`} onPointerMove={event => {
+  return <svg ref={svgRef} aria-label={interactive ? t("Chỉnh chữ trực tiếp trên slide") : t("Xem trước chữ đã chỉnh")} viewBox={`0 0 ${width} ${height}`} className={`absolute inset-0 w-full h-full touch-none select-none ${interactive ? 'z-20' : 'pointer-events-none'}`} onPointerMove={event => {
     const current = drag.current; if (!current) return;
     const p = point(event);
     if (Math.abs(p.x - current.x) + Math.abs(p.y - current.y) < 0.5) return;
@@ -56,8 +58,8 @@ export function LiveTextStage({ projectId, width, height, backgroundFile, boxes,
       const transform = frame ? `translate(${frame.tx} ${frame.ty}) translate(${frame.originX} ${frame.originY}) scale(${frame.scale}) translate(${-frame.originX} ${-frame.originY})` : undefined;
       return <g key={box.id} opacity={frame?.opacity ?? 1} transform={transform} pointerEvents="none">{box.rasterFile ? <image href={getSlideAssetUrl(projectId, box.rasterFile)} width={width} height={height} /> : <g dangerouslySetInnerHTML={{ __html: textBoxSvg(box, measureBrowserText) }} />}</g>;
     })}
-    {interactive && [...boxes].sort((a, b) => b.bbox.w * b.bbox.h - a.bbox.w * a.bbox.h).map(box => <rect key={box.id} role="button" tabIndex={0} aria-label={`Chỉnh chữ: ${box.text.slice(0, 60) || box.name}`} x={box.bbox.x} y={box.bbox.y} width={box.bbox.w} height={box.bbox.h} fill="transparent" stroke={box.id === selectedId ? '#2563EB' : 'rgba(37,99,235,0.2)'} strokeWidth={box.id === selectedId ? 2 : 1} vectorEffect="non-scaling-stroke" className="cursor-text hover:stroke-blue-500 focus:outline-none" onPointerDown={event => { if (event.button === 0) { event.stopPropagation(); onSelect(box.id); } }} onClick={event => { event.stopPropagation(); onSelect(box.id); }} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect(box.id); } const step = event.shiftKey ? 10 : 1; const directions: Record<string, number[]> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }; if (directions[event.key]) { event.preventDefault(); const [dx, dy] = directions[event.key]; onChange(box.id, resizeTextBox(box.bbox, 'move', dx, dy, { width, height })); } }} />)}
-    {interactive && selected && <rect role="button" tabIndex={0} aria-label="Di chuyển ô chữ từ mép" data-testid="text-move-border" x={selected.bbox.x} y={selected.bbox.y} width={selected.bbox.w} height={selected.bbox.h} fill="none" stroke="transparent" strokeWidth="10" vectorEffect="non-scaling-stroke" pointerEvents="stroke" className="cursor-move focus:outline-none" onPointerDown={event => start(event, selected, 'move')} />}
-    {interactive && selected && positions.map(([handle, px, py]) => <rect key={handle} role="button" aria-label={`Kéo kích thước ${handle}`} data-testid={`resize-${handle}`} x={selected.bbox.x + px * selected.bbox.w - handleSize / 2} y={selected.bbox.y + py * selected.bbox.h - handleSize / 2} width={handleSize} height={handleSize} rx={handleSize / 7} fill="white" stroke="#2563EB" strokeWidth="1.5" vectorEffect="non-scaling-stroke" style={{ cursor: `${handle}-resize` }} onPointerDown={event => start(event, selected, handle)} />)}
+    {interactive && [...boxes].sort((a, b) => b.bbox.w * b.bbox.h - a.bbox.w * a.bbox.h).map(box => <rect key={box.id} role="button" tabIndex={0} aria-label={t("Chỉnh chữ: {0}", box.text.slice(0, 60) || box.name)} x={box.bbox.x} y={box.bbox.y} width={box.bbox.w} height={box.bbox.h} fill="transparent" stroke={box.id === selectedId ? '#2563EB' : 'rgba(37,99,235,0.2)'} strokeWidth={box.id === selectedId ? 2 : 1} vectorEffect="non-scaling-stroke" className="cursor-text hover:stroke-blue-500 focus:outline-none" onPointerDown={event => { if (event.button === 0) { event.stopPropagation(); onSelect(box.id); } }} onClick={event => { event.stopPropagation(); onSelect(box.id); }} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect(box.id); } const step = event.shiftKey ? 10 : 1; const directions: Record<string, number[]> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }; if (directions[event.key]) { event.preventDefault(); const [dx, dy] = directions[event.key]; onChange(box.id, resizeTextBox(box.bbox, 'move', dx, dy, { width, height })); } }} />)}
+    {interactive && selected && <rect role="button" tabIndex={0} aria-label={t("Di chuyển ô chữ từ mép")} data-testid="text-move-border" x={selected.bbox.x} y={selected.bbox.y} width={selected.bbox.w} height={selected.bbox.h} fill="none" stroke="transparent" strokeWidth="10" vectorEffect="non-scaling-stroke" pointerEvents="stroke" className="cursor-move focus:outline-none" onPointerDown={event => start(event, selected, 'move')} />}
+    {interactive && selected && positions.map(([handle, px, py]) => <rect key={handle} role="button" aria-label={t("Kéo kích thước {0}", handle)} data-testid={`resize-${handle}`} x={selected.bbox.x + px * selected.bbox.w - handleSize / 2} y={selected.bbox.y + py * selected.bbox.h - handleSize / 2} width={handleSize} height={handleSize} rx={handleSize / 7} fill="white" stroke="#2563EB" strokeWidth="1.5" vectorEffect="non-scaling-stroke" style={{ cursor: `${handle}-resize` }} onPointerDown={event => start(event, selected, handle)} />)}
   </svg>;
 }

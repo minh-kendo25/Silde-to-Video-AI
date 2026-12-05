@@ -1,3 +1,4 @@
+import { useTranslation } from '../i18n';
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { EditableTextBox, ProjectData, SlideItem, TextBoxEdit } from '../types/project';
 import { fetchLiveTextApi, saveLiveTextApi } from '../services/api';
@@ -13,6 +14,8 @@ const draftKey = (key: string) => `s2v-live-text:${key}`;
 const valid = (boxes: EditableTextBox[]) => boxes.every(b => b.style.fontFamily.trim() && b.style.fontSize >= 1 && b.style.fontSize <= 400 && /^#[\da-f]{6}$/i.test(b.style.color) && b.bbox.w >= 1 && b.bbox.h >= 1);
 
 export function useLiveTextEditor(project: ProjectData | null, slide: SlideItem | null, enabled: boolean, setProject: Dispatch<SetStateAction<ProjectData | null>>, stopPlayback: () => void) {
+  const t = useTranslation();
+  const isRaster = project?.renderEngine === 'pdf' || Boolean(slide?.visualOverride);
   const key = `${project?.id}:${slide?.index}`;
   const currentKey = useRef(key); currentKey.current = key;
   const sessions = useRef(new Map<string, Session>());
@@ -42,7 +45,7 @@ export function useLiveTextEditor(project: ProjectData | null, slide: SlideItem 
         if (session.saved === session.revision) { try { localStorage.removeItem(draftKey(session.key)); } catch {} }
       })();
       try { await session.work; }
-      catch (error) { if (currentKey.current === session.key) setStatus('Chưa lưu: ' + (error instanceof Error ? error.message : 'hãy thử lại')); throw error; }
+      catch (error) { if (currentKey.current === session.key) setStatus(`Chưa lưu: ${error instanceof Error ? error.message : 'hãy thử lại'}`); throw error; }
       finally { session.work = undefined; }
     }
     if (currentKey.current === session.key) setStatus('Đã lưu');
@@ -64,11 +67,11 @@ export function useLiveTextEditor(project: ProjectData | null, slide: SlideItem 
   }, [key]);
 
   useEffect(() => {
-    if (!enabled || !project || !slide || sessions.current.has(key)) return;
+    if (!enabled || !project || !slide || isRaster || sessions.current.has(key)) return;
     let active = true;
     setLoading(true); setMessage(undefined);
     void fetchLiveTextApi(project.id, slide.index).then(data => {
-      if (!data.backgroundFile) { if (active) setMessage(data.message || 'Slide không có textbox để chỉnh.'); return; }
+      if (!data.backgroundFile) { if (active) setMessage(data.message || t("Slide không có textbox để chỉnh.")); return; }
       const session: Session = { key, projectId: project.id, index: slide.index, width: project.slideWidth, height: project.slideHeight, backgroundFile: data.backgroundFile, boxes: data.boxes, original: data.originalBoxes, edits: data.edits || {}, revision: 0, saved: 0 };
       try {
         const draft = localStorage.getItem(draftKey(key));
@@ -76,9 +79,9 @@ export function useLiveTextEditor(project: ProjectData | null, slide: SlideItem 
       } catch {}
       sessions.current.set(key, session);
       if (active) { setBoxes(session.boxes); setBackground(session.backgroundFile); setStatus(session.revision ? 'Đang lưu…' : 'Đã lưu'); }
-    }).catch(error => { if (active) setMessage(error instanceof Error ? error.message : 'Không thể mở trình chỉnh chữ.'); }).finally(() => { if (active) setLoading(false); });
+    }).catch(error => { if (active) setMessage(error instanceof Error ? error.message : t("Không thể mở trình chỉnh chữ.")); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [key, enabled, project?.id, slide?.index, schedule]);
+  }, [key, enabled, isRaster, project?.id, slide?.index, schedule]);
 
   const onChange = useCallback((id: string, patch: TextBoxEdit) => {
     const session = sessions.current.get(currentKey.current);
@@ -103,7 +106,25 @@ export function useLiveTextEditor(project: ProjectData | null, slide: SlideItem 
     session.boxes = session.boxes.map(b => b.id === selectedId ? { ...original, rasterFile: undefined } : b);
     session.revision++; setBoxes(session.boxes); schedule(session);
   }, [selectedId, schedule]);
-  const flushAll = useCallback(async () => { for (const session of sessions.current.values()) { if (!valid(session.boxes)) throw new Error('Có ô chữ đang nhập giá trị không hợp lệ.'); await flush(session); } }, [flush]);
+  const flushAll = useCallback(async (skipKey?: string) => {
+    for (const session of sessions.current.values()) {
+      if (session.key === skipKey) continue;
+      if (!valid(session.boxes)) throw new Error(t("Có ô chữ đang nhập giá trị không hợp lệ."));
+      await flush(session);
+    }
+  }, [flush]);
+  const discard = useCallback((discardKey: string) => {
+    const session = sessions.current.get(discardKey);
+    if (session?.timer) window.clearTimeout(session.timer);
+    sessions.current.delete(discardKey);
+    try { localStorage.removeItem(draftKey(discardKey)); } catch { /* Storage can be disabled. */ }
+  }, []);
   const retry = useCallback(() => { const session = sessions.current.get(currentKey.current); if (session) void flush(session).catch(() => undefined); }, [flush]);
-  return { boxes, selectedId, setSelectedId, backgroundFile, loading, message, status, onChange, reset, flushAll, retry };
+  return {
+    boxes: isRaster ? [] : boxes,
+    selectedId: isRaster ? null : selectedId,
+    backgroundFile: isRaster ? undefined : backgroundFile,
+    message: isRaster ? t("Chữ trong ảnh hoặc PDF không có ô riêng để chỉnh.") : message,
+    setSelectedId, loading: !isRaster && loading, status, onChange, reset, flushAll, discard, retry,
+  };
 }

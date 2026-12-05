@@ -76,6 +76,10 @@ export function getProjectMetaPath(projectId: string): string {
 }
 
 export function saveProject(project: ProjectData): ProjectData {
+  const stored = loadProject(project.id);
+  if ((stored?.slideListRevision ?? 0) > (project.slideListRevision ?? 0)) {
+    throw new Error('Danh sách slide đã thay đổi. Hãy thử lại.');
+  }
   ensureProjectDirs(project.id);
   project.updatedAt = Date.now();
   const metaPath = getProjectMetaPath(project.id);

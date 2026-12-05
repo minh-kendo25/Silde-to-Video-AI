@@ -1,3 +1,4 @@
+import { useTranslation } from './i18n';
 import { AiSettingsModal } from './components/AiSettingsModal';
 import { WorkspaceRail, type StudioTool } from './components/WorkspaceRail';
 import { ProjectMediaControls } from './components/ProjectMediaControls';
@@ -18,6 +19,7 @@ import type {
   ProjectData,
   ProjectSummary,
   VideoSettings,
+  VideoClipEdit,
   VoiceConfig,
   EditableTextBox,
   TextBoxEdit,
@@ -26,9 +28,12 @@ import {
   uploadSlideVideoApi,
   removeSlideVideoApi,
   muteSlideVideoApi,
+  editSlideVideoApi,
+  importPowerPointVideoApi,
   choreographAllSlidesApi,
   choreographSlideApi,
   deleteProjectApi,
+  deleteSlideApi,
   fetchProject,
   fetchProjects,
   generateSlideAudioApi,
@@ -40,8 +45,10 @@ import {
   fetchTextBoxesApi,
   updateTextBoxApi,
 } from './services/api';
-import { freezeAudioPlacements, getSlidePresentationDuration } from './types/project';
+import { freezeAudioPlacements } from './types/project';
 import { TopToolbar } from './components/TopToolbar';
+import { ProjectGuide } from './components/ProjectGuide';
+import { QuickNarration } from './components/QuickNarration';
 import { ImportDropzone } from './components/ImportDropzone';
 import { SlideListPanel } from './components/SlideListPanel';
 import { PreviewStage, buildTimelineSegments } from './components/PreviewStage';
@@ -52,6 +59,7 @@ import { useLiveTextEditor } from './hooks/useLiveTextEditor';
 
 const LAST_PROJECT_KEY = 's2v-last-project-id';
 const THEME_KEY = 's2v-theme';
+const WORKSPACE_MODE_KEY = 's2v-workspace-mode';
 
 interface BatchAudioProgress {
   active: boolean;
@@ -69,7 +77,13 @@ interface ToastMessage {
 }
 
 export default function App() {
+  const t = useTranslation();
   const [activeTool, setActiveTool] = useState<StudioTool>('voice');
+  const [advanced, setAdvanced] = useState(() => {
+    try { return localStorage.getItem(WORKSPACE_MODE_KEY) === 'advanced'; }
+    catch { return false; }
+  });
+  const [previewedProjectId, setPreviewedProjectId] = useState<string | null>(null);
   const [showAiSettings, setShowAiSettings] = useState(false);
   const [aiSettings, setAiSettings] = useState<AiKeySettings | null>(null);
   useEffect(() => { void fetchAiSettings().then(setAiSettings).catch(() => {}); }, []);
@@ -97,6 +111,7 @@ export default function App() {
   const [isChoreographing, setIsChoreographing] = useState(false);
 
   const [generatingIndices, setGeneratingIndices] = useState<Set<number>>(new Set());
+  const [removingSlide, setRemovingSlide] = useState(false);
   const [batchProgress, setBatchProgress] = useState<BatchAudioProgress>({
     active: false,
     cancelled: false,
@@ -208,7 +223,7 @@ export default function App() {
       const notesCount = imported.slides.filter((s) => s.notes.trim().length > 0).length;
       showToast(
         'success',
-        `Đã nhập "${imported.name}" (${imported.slides.length} slide, ${notesCount} slide có Speaker Notes).`
+        t("Đã nhập \"{0}\" ({1} slide, {2} slide có Speaker Notes).", imported.name, imported.slides.length, notesCount)
       );
     },
     [refreshProjectList, showToast]
@@ -230,7 +245,7 @@ export default function App() {
           // ignore
         }
       } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Không thể tải dự án.');
+        showToast('error', err instanceof Error ? err.message : t("Không thể tải dự án."));
       }
     },
     [showToast]
@@ -238,6 +253,8 @@ export default function App() {
 
   const handleDeleteProject = useCallback(
     async (projectId: string) => {
+      const name = projects.find(item => item.id === projectId)?.name || t("dự án này");
+      if (!window.confirm(t("Xóa “{0}” khỏi máy? Thao tác này không thể hoàn tác.", name))) return;
       try {
         await deleteProjectApi(projectId);
         const list = await refreshProjectList();
@@ -253,18 +270,19 @@ export default function App() {
             }
           }
         }
-        showToast('info', 'Đã xóa dự án khỏi bộ nhớ cục bộ.');
+        showToast('info', t("Đã xóa dự án khỏi bộ nhớ cục bộ."));
       } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Không thể xóa dự án.');
+        showToast('error', err instanceof Error ? err.message : t("Không thể xóa dự án."));
       }
     },
-    [project?.id, refreshProjectList, handleSelectProject, showToast]
+    [project?.id, projects, refreshProjectList, handleSelectProject, showToast]
   );
 
   const handleSelectSlide = useCallback(
     (index: number) => {
       setSelectedIndex(index);
-      if (project && !isPlaying) {
+      if (!advanced) stopTextPlayback();
+      if (project && (!isPlaying || !advanced)) {
         const { segments } = buildTimelineSegments(project);
         const seg = segments.find((s) => s.slide.index === index);
         if (seg) {
@@ -272,8 +290,40 @@ export default function App() {
         }
       }
     },
-    [project, isPlaying]
+    [project, isPlaying, advanced, stopTextPlayback]
   );
+
+  const handleDeleteSlide = async (index: number) => {
+    if (!project || project.slides.length <= 1 || removingSlide || batchProgress.active || generatingIndices.size) return;
+    const position = project.slides.findIndex(slide => slide.index === index);
+    if (position < 0) return;
+    const label = project.slides[position].title || `Slide ${position + 1}`;
+    if (!window.confirm(t("Xóa “{0}” cùng lời đọc và video gắn với slide khỏi dự án?", label))) return;
+    setRemovingSlide(true);
+    stopTextPlayback();
+    try {
+      const deletedTextKey = `${project.id}:${index}`;
+      await textEditor.flushAll(deletedTextKey);
+      const { project: updated } = await deleteSlideApi(project.id, index);
+      textEditor.discard(deletedTextKey);
+      const timer = notesTimerRef.current.get(index);
+      if (timer) window.clearTimeout(timer);
+      notesTimerRef.current.delete(index);
+      const nextSlide = updated.slides.find(slide => slide.index === selectedIndex)
+        ?? updated.slides[Math.min(position, updated.slides.length - 1)];
+      const target = buildTimelineSegments(updated).segments.find(segment => segment.slide.index === nextSlide.index);
+      setProject(updated);
+      setSelectedIndex(nextSlide.index);
+      setCurrentTime(target?.startTime ?? 0);
+      setActiveExportJob(null);
+      void refreshProjectList();
+      showToast('success', t("Đã xóa slide và lời đọc khỏi timeline."));
+    } catch (error) {
+      showToast('error', error instanceof Error ? error.message : t("Không thể xóa slide."));
+    } finally {
+      setRemovingSlide(false);
+    }
+  };
 
   // Edit Speaker Notes with instant UI update + debounced server persistence
   const handleChangeNotes = useCallback(
@@ -308,6 +358,7 @@ export default function App() {
       if (prevTimer) window.clearTimeout(prevTimer);
 
       const timer = window.setTimeout(() => {
+        notesTimerRef.current.delete(slideIndex);
         void updateSlideApi(projectId, slideIndex, { notes }).catch((err) => {
           console.error('Failed to auto-save slide notes:', err);
         });
@@ -389,7 +440,7 @@ export default function App() {
       if (!slide) return false;
       if (!slide.notes.trim()) {
         if (!silentToast) {
-          showToast('error', `Slide ${slideIndex} chưa có Speaker Notes để tạo giọng đọc.`);
+          showToast('error', t("Slide {0} chưa có Speaker Notes để tạo giọng đọc.", slideIndex));
         }
         return false;
       }
@@ -408,12 +459,12 @@ export default function App() {
         if (!silentToast) {
           showToast(
             'success',
-            `Đã tạo ${res.slide.audioFile} (${(res.slide.audioDuration || 0).toFixed(1)}s).`
+            t("Đã tạo {0} ({1}s).", res.slide.audioFile, (res.slide.audioDuration || 0).toFixed(1))
           );
         }
         return true;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Lỗi tạo audio.';
+        const msg = err instanceof Error ? err.message : t("Lỗi tạo audio.");
         setProject((prev) => {
           if (!prev) return prev;
           return {
@@ -450,7 +501,7 @@ export default function App() {
       });
 
       if (targets.length === 0) {
-        showToast('info', 'Tất cả slide có Speaker Notes đều đã có audio cập nhật mới nhất.');
+        showToast('info', t("Tất cả slide có Speaker Notes đều đã có audio cập nhật mới nhất."));
         return;
       }
 
@@ -496,15 +547,15 @@ export default function App() {
       if (wasCancelled) {
         showToast(
           'info',
-          `Đã tạm dừng tạo audio (${done}/${targets.length} thành công). Bạn có thể bấm "Chỉ tạo slide chưa có" để tiếp tục.`
+          t("Đã tạm dừng tạo audio ({0}/{1} thành công). Bạn có thể bấm \"Chỉ tạo slide chưa có\" để tiếp tục.", done, targets.length)
         );
       } else if (failed > 0) {
         showToast(
           'error',
-          `Hoàn tất tạo hàng loạt: ${done} thành công, ${failed} lỗi. Nhấn "Tiếp tục tạo slide lỗi" để thử lại phần chưa xong.`
+          t("Hoàn tất tạo hàng loạt: {0} thành công, {1} lỗi. Nhấn \"Tiếp tục tạo slide lỗi\" để thử lại phần chưa xong.", done, failed)
         );
       } else {
-        showToast('success', `Đã tạo thành công audio cho tất cả ${done} slide!`);
+        showToast('success', t("Đã tạo thành công audio cho tất cả {0} slide!", done));
       }
     },
     [project, batchProgress.active, generateAudioForSlide, showToast]
@@ -516,9 +567,9 @@ export default function App() {
       try {
         const res = await importPdfSlidesApi(project.id, file);
         setProject(res.project);
-        showToast('success', `Đã cập nhật hình ảnh sắc nét cho ${res.updatedCount} slide từ PDF.`);
+        showToast('success', t("Đã cập nhật hình ảnh sắc nét cho {0} slide từ PDF.", res.updatedCount));
       } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Không thể nhập PDF ảnh slide.');
+        showToast('error', err instanceof Error ? err.message : t("Không thể nhập PDF ảnh slide."));
       }
     },
     [project, showToast]
@@ -530,9 +581,9 @@ export default function App() {
       try {
         const res = await replaceSlideImageApi(project.id, slideIndex, file);
         setProject(res.project);
-        showToast('success', `Đã cập nhật ảnh cho Slide ${slideIndex}.`);
+        showToast('success', t("Đã cập nhật ảnh cho Slide {0}.", slideIndex));
       } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Không thể đổi ảnh slide.');
+        showToast('error', err instanceof Error ? err.message : t("Không thể đổi ảnh slide."));
       }
     },
     [project, showToast]
@@ -543,6 +594,8 @@ export default function App() {
     await textEditor.flushAll();
     const result = await action();
     setProject(result.project);
+    setActiveExportJob(null);
+    setCurrentTime(time => Math.min(time, buildTimelineSegments(result.project).totalDuration));
     await refreshProjectList();
   };
   const setSlideDuration = async (index: number, duration: number | null) => {
@@ -550,26 +603,35 @@ export default function App() {
     setIsPlaying(false);
     await textEditor.flushAll();
     const result = await updateSlideApi(project.id, index, { durationOverride: duration });
+    setActiveExportJob(null);
     setProject(prev => !prev || prev.id !== project.id ? prev : { ...prev, updatedAt: result.project.updatedAt, lastExportFile: undefined, lastExportAt: undefined, lastExportResolution: undefined,
       slides: prev.slides.map(slide => ({ ...slide, audioEdit: result.project.slides.find(s => s.index === slide.index)?.audioEdit, ...(slide.index === index ? { durationOverride: result.slide.durationOverride } : {}) })),
     });
     setSelectedIndex(index);
     setCurrentTime(time => Math.min(time, buildTimelineSegments(result.project).totalDuration));
   };
-  const setAudioEdit = async (index: number, edit: AudioEdit | null) => {
+  const setAudioEdit = async (index: number, edit: AudioEdit | AudioEdit[] | null) => {
     if (!project) return;
     setIsPlaying(false);
-    const result = await updateSlideApi(project.id, index, { audioEdit: edit });
+    const slide = project.slides.find(item => item.index === index);
+    const result = await updateSlideApi(project.id, index, Array.isArray(edit)
+      ? { audioParts: edit, audioGeneratedAt: slide?.audioGeneratedAt ?? null }
+      : { audioEdit: edit });
+    setActiveExportJob(null);
+    setCurrentTime(time => Math.min(time, buildTimelineSegments(result.project).totalDuration));
     setProject(prev => !prev || prev.id !== project.id ? prev : { ...prev, updatedAt: result.project.updatedAt, lastExportFile: undefined, lastExportAt: undefined, lastExportResolution: undefined,
-      slides: prev.slides.map(slide => ({ ...slide, audioEdit: result.project.slides.find(s => s.index === slide.index)?.audioEdit })),
+      slides: prev.slides.map(slide => {
+        const next = result.project.slides.find(item => item.index === slide.index);
+        return next ? { ...slide, audioEdit: next.audioEdit, audioParts: next.audioParts } : slide;
+      }),
     });
   };
-  const previewSlideVideo = (index: number) => {
+  const previewSlideVideo = (index: number, offset = 0) => {
     if (!project) return;
     const seg = buildTimelineSegments(project).segments.find(s => s.slide.index === index);
     if (!seg) return;
-    setSelectedIndex(index); setTextEditing(false); setPreviewMode('video');
-    setCurrentTime(seg.startTime + getSlidePresentationDuration(seg.slide, project.videoSettings));
+    setSelectedIndex(index); setTextEditing(false); setPreviewMode('video'); setActiveTool('media');
+    setCurrentTime(seg.clipStart + offset);
     setIsPlaying(false);
   };
 
@@ -583,7 +645,7 @@ export default function App() {
         setActiveExportJob(job);
         setShowExportModal(true);
       } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Không thể xuất video slide.');
+        showToast('error', err instanceof Error ? err.message : t("Không thể xuất video slide."));
       } finally {
         setIsExportingSlide(false);
       }
@@ -591,12 +653,13 @@ export default function App() {
     [project, showToast]
   );
 
+  const currentProjectId = project?.id;
   const handleExportFinished = useCallback(() => {
-    if (!project) return;
-    void fetchProject(project.id)
-      .then((updated) => setProject(updated))
+    if (!currentProjectId) return;
+    void fetchProject(currentProjectId)
+      .then(updated => setProject(previous => previous?.id === updated.id ? updated : previous))
       .catch(() => {});
-  }, [project]);
+  }, [currentProjectId]);
 
   const handleUpdateMotionPreset = useCallback(
     async (preset: MotionPreset) => {
@@ -608,11 +671,11 @@ export default function App() {
         showToast(
           'success',
           preset === 'none'
-            ? 'Đã tắt hoạt ảnh chuyển động thực thể.'
-            : 'Đã áp dụng tự động hiệu ứng chuyển động cho toàn bộ slide!'
+            ? t("Đã tắt hoạt ảnh chuyển động thực thể.")
+            : t("Đã áp dụng tự động hiệu ứng chuyển động cho toàn bộ slide!")
         );
       } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Không thể đổi chế độ chuyển động.');
+        showToast('error', err instanceof Error ? err.message : t("Không thể đổi chế độ chuyển động."));
       } finally {
         setIsChoreographing(false);
       }
@@ -628,12 +691,12 @@ export default function App() {
         const res = await choreographSlideApi(project.id, slideIndex);
         setProject(res.project);
         if (res.usedAi) {
-          showToast('success', `AI đã biên đạo chuyển động khớp lời thoại cho Slide ${slideIndex}!`);
+          showToast('success', t("AI đã biên đạo chuyển động khớp lời thoại cho Slide {0}!", slideIndex));
         } else {
-          showToast('info', res.warning || `Đã cập nhật biên đạo tự động cho Slide ${slideIndex}.`);
+          showToast('info', res.warning || t("Đã cập nhật biên đạo tự động cho Slide {0}.", slideIndex));
         }
       } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Không thể biên đạo animation.');
+        showToast('error', err instanceof Error ? err.message : t("Không thể biên đạo animation."));
       } finally {
         setIsChoreographing(false);
       }
@@ -648,12 +711,12 @@ export default function App() {
       const res = await choreographAllSlidesApi(project.id, { mode: 'ai' });
       setProject(res.project);
       if (res.usedAi) {
-        showToast('success', `AI đã biên đạo chuyển động cho toàn bộ ${res.project.slides.length} slide!`);
+        showToast('success', t("AI đã biên đạo chuyển động cho toàn bộ {0} slide!", res.project.slides.length));
       } else {
-        showToast('info', 'Đã áp dụng biên đạo chuyển động tự động cho toàn bộ slide.');
+        showToast('info', t("Đã áp dụng biên đạo chuyển động tự động cho toàn bộ slide."));
       }
     } catch (err) {
-      showToast('error', err instanceof Error ? err.message : 'Không thể biên đạo toàn bộ slide.');
+      showToast('error', err instanceof Error ? err.message : t("Không thể biên đạo toàn bộ slide."));
     } finally {
       setIsChoreographing(false);
     }
@@ -662,32 +725,49 @@ export default function App() {
   const errorSlidesCount = project
     ? project.slides.filter((s) => s.audioStatus === 'error').length
     : 0;
+  const readyVoices = project?.slides.filter(slide => slide.audioFile && slide.audioStatus === 'ready').length ?? 0;
+  const pendingVoices = project?.slides.filter(slide => slide.notes.trim() && slide.audioStatus !== 'ready').length ?? 0;
+
+  const changeWorkspace = (nextAdvanced: boolean) => {
+    setAdvanced(nextAdvanced);
+    if (!nextAdvanced) setTextEditing(false);
+    try { localStorage.setItem(WORKSPACE_MODE_KEY, nextAdvanced ? 'advanced' : 'basic'); }
+    catch { /* The workspace still switches when browser storage is unavailable. */ }
+  };
+
+  const openExport = () => {
+    setIsPlaying(false);
+    if (activeExportJob?.projectId !== project?.id || activeExportJob?.type !== 'full') setActiveExportJob(null);
+    setShowExportModal(true);
+  };
 
   return (
     <div className="studio h-screen w-screen overflow-hidden flex flex-col bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100">
       {/* Top Studio Toolbar */}
       <TopToolbar
-        aiSettings={aiSettings}
         onOpenAiSettings={() => setShowAiSettings(true)}
         project={project}
         projects={projects}
-        previewMode={previewMode}
+        advanced={advanced}
+        onToggleWorkspace={() => changeWorkspace(!advanced)}
         isDark={isDark}
         onToggleTheme={() => setIsDark((d) => !d)}
         onOpenImport={() => setShowImportModal(true)}
         onSelectProject={(id) => void handleSelectProject(id)}
-        onTogglePreviewMode={() => {
-          setPreviewMode((m) => {
-            const next = m === 'video' ? 'slide' : 'video';
-            if (next === 'slide') setIsPlaying(false);
-            return next;
-          });
-        }}
-        onOpenExport={() => {
-          setActiveExportJob(null);
-          setShowExportModal(true);
-        }}
+        onOpenExport={openExport}
       />
+
+      {project && !advanced && <ProjectGuide
+        slideCount={project.slides.length}
+        readyVoices={readyVoices}
+        hasPreviewed={previewedProjectId === project.id}
+        exported={Boolean(project.lastExportFile)}
+        previewing={previewMode === 'video'}
+        onImport={() => setShowImportModal(true)}
+        onNarrate={() => { stopTextPlayback(); document.getElementById('quick-narration-notes')?.focus(); }}
+        onPreview={() => { setTextEditing(false); setPreviewMode('video'); setIsPlaying(true); setPreviewedProjectId(project.id); }}
+        onExport={openExport}
+      />}
 
       {/* Batch Audio Generation Progress Banner */}
       {(batchProgress.active || (errorSlidesCount > 0 && !batchProgress.active)) && project && (
@@ -696,8 +776,7 @@ export default function App() {
             <>
               <div className="flex items-center gap-3 min-w-0 flex-1">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 dark:text-blue-400 shrink-0" />
-                <span className="font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                  Đang tạo audio hàng loạt: Slide {batchProgress.currentSlideIndex ?? '-'} (
+                <span className="font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">{t("Đang tạo audio hàng loạt: Slide")}{batchProgress.currentSlideIndex ?? '-'} (
                   {batchProgress.completed + batchProgress.failed}/{batchProgress.total})
                 </span>
                 <div className="flex-1 max-w-xs h-1.5 rounded-full bg-slate-200 dark:bg-[#1E293B] overflow-hidden">
@@ -725,24 +804,22 @@ export default function App() {
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 dark:border-[#334155] bg-white dark:bg-[#1A2232] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#232E42] font-medium shrink-0"
               >
                 <Square className="w-3 h-3 fill-current" />
-                <span>Tạm dừng</span>
+                <span>{t("Tạm dừng")}</span>
               </button>
             </>
           ) : (
             <>
               <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
                 <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>
-                  Có {errorSlidesCount} slide bị lỗi khi tạo audio. Bạn có thể tiếp tục chạy lại các slide còn thiếu mà không tạo lại slide đã xong.
-                </span>
+                <span>{t("Có {0} slide bị lỗi khi tạo audio. Bạn có thể tiếp tục chạy lại các slide còn thiếu mà không tạo lại slide đã xong.", errorSlidesCount)}</span>
               </div>
               <button
                 type="button"
-                onClick={() => void handleGenerateAllAudio('pending')}
+                onClick={() => aiSettings?.count ? void handleGenerateAllAudio('pending') : setShowAiSettings(true)}
                 className="inline-flex items-center gap-1.5 px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white font-medium shrink-0"
               >
                 <RefreshCw className="w-3 h-3" />
-                <span>Tiếp tục các slide còn thiếu</span>
+                <span>{t("Tiếp tục các slide còn thiếu")}</span>
               </button>
             </>
           )}
@@ -753,7 +830,7 @@ export default function App() {
       {isBooting ? (
         <div className="flex-1 flex items-center justify-center gap-2.5 text-sm text-slate-500 dark:text-slate-400">
           <Loader2 className="w-4 h-4 animate-spin text-blue-500" />
-          <span>Đang khôi phục không gian làm việc...</span>
+          <span>{t("Đang khôi phục không gian làm việc...")}</span>
         </div>
       ) : !project ? (
         <ImportDropzone
@@ -766,22 +843,25 @@ export default function App() {
         <div className="flex-1 flex flex-col min-h-0">
           {/* Canvas workspace and focused tool inspector */}
           <div className="flex-1 flex min-h-0 overflow-hidden">
-            <WorkspaceRail active={activeTool} onSettings={() => setShowAiSettings(true)} onChange={tool => { setActiveTool(tool); if (tool === 'text') { setTextEditing(true); stopTextPlayback(); } else { setTextEditing(false); } }} />
+            {advanced && <WorkspaceRail active={activeTool} onChange={tool => { setActiveTool(tool); if (tool === 'text') { setTextEditing(true); stopTextPlayback(); } else { setTextEditing(false); } }} />}
             <SlideListPanel
               project={project}
               selectedIndex={selectedIndex}
               generatingIndices={generatingIndices}
               onSelectSlide={handleSelectSlide}
-              onRetryAudio={(idx) => void generateAudioForSlide(idx)}
+              deletingDisabled={removingSlide || batchProgress.active || generatingIndices.size > 0}
+              onDeleteSlide={index => void handleDeleteSlide(index)}
+              onRetryAudio={idx => aiSettings?.count ? void generateAudioForSlide(idx) : setShowAiSettings(true)}
             />
 
             <PreviewStage
+              advanced={advanced}
               textEditing={textEditing}
               textBoxes={textEditor.boxes}
               selectedTextId={textEditor.selectedId}
               textBackgroundFile={textEditor.backgroundFile}
               onChangeText={textEditor.onChange}
-              onToggleTextEditing={() => { setActiveTool('text'); toggleTextEditing(); }}
+              onToggleTextEditing={() => { changeWorkspace(true); setActiveTool('text'); toggleTextEditing(); }}
               onSelectText={textEditor.setSelectedId}
               project={project}
               selectedIndex={selectedIndex}
@@ -794,7 +874,7 @@ export default function App() {
               onSeekTime={setCurrentTime}
             />
 
-            <InspectorPanel
+            {advanced ? <InspectorPanel
               activeTool={activeTool}
               batchActive={batchProgress.active}
               onOpenApiSettings={() => setShowAiSettings(true)}
@@ -806,6 +886,9 @@ export default function App() {
               onRemoveVideo={index => applyVideoChange(() => removeSlideVideoApi(project.id, index))}
               onMuteVideo={(index, muted) => applyVideoChange(() => muteSlideVideoApi(project.id, index, muted))}
               onPreviewVideo={previewSlideVideo}
+              onEditVideo={(index: number, edit: VideoClipEdit) => applyVideoChange(() => editSlideVideoApi(project.id, index, edit))}
+              onImportPowerPointVideo={index => applyVideoChange(() => importPowerPointVideoApi(project.id, index))}
+              currentTime={currentTime}
               textEditor={{ enabled: textEditing, loading: textEditor.loading, status: textEditor.status, message: textEditor.message, boxes: textEditor.boxes, selectedId: textEditor.selectedId, onToggle: toggleTextEditing, onSelect: textEditor.setSelectedId, onChange: patch => { if (textEditor.selectedId) textEditor.onChange(textEditor.selectedId, patch); }, onReset: textEditor.reset, onRetry: textEditor.retry }}
               project={project}
               slide={selectedSlide}
@@ -822,11 +905,23 @@ export default function App() {
               onUpdateMotionPreset={(preset) => void handleUpdateMotionPreset(preset)}
               onChoreographSlide={(idx) => void handleChoreographSlide(idx)}
               onChoreographAll={() => void handleChoreographAll()}
-            />
+            /> : selectedSlide && <QuickNarration
+              projectId={project.id}
+              slide={selectedSlide}
+              slideNumber={project.slides.findIndex(slide => slide.id === selectedSlide.id) + 1}
+              aiConnected={Boolean(aiSettings?.count)}
+              generating={generatingIndices.has(selectedSlide.index)}
+              batchActive={batchProgress.active}
+              pendingCount={pendingVoices}
+              onChangeNotes={notes => handleChangeNotes(selectedSlide.index, notes)}
+              onConnect={() => setShowAiSettings(true)}
+              onGenerateSlide={() => void generateAudioForSlide(selectedSlide.index)}
+              onGenerateRemaining={() => void handleGenerateAllAudio('pending')}
+            />}
           </div>
 
           {/* Bottom Synchronized Timeline */}
-          <TimelinePanel
+          {advanced && <TimelinePanel
             project={project}
             selectedIndex={selectedIndex}
             currentTime={currentTime}
@@ -843,8 +938,13 @@ export default function App() {
             }}
             onSetDuration={setSlideDuration}
             onSetAudioEdit={setAudioEdit}
+            onSelectVideo={previewSlideVideo}
+            onEditVideo={(index, edit) => applyVideoChange(() => editSlideVideoApi(project.id, index, edit))}
+            onRemoveVideo={index => applyVideoChange(() => removeSlideVideoApi(project.id, index))}
+            onDeleteSlide={index => void handleDeleteSlide(index)}
+            deletingDisabled={removingSlide || batchProgress.active || generatingIndices.size > 0 || project.slides.length <= 1}
             onUpdateVideoSettings={handleUpdateVideoSettings}
-          />
+          />}
         </div>
       )}
 
@@ -866,11 +966,12 @@ export default function App() {
       {showExportModal && project && (
         <ExportModal
           project={project}
+          advanced={advanced}
           initialJob={activeExportJob}
+          onRememberJob={setActiveExportJob}
           onBeforeExport={textEditor.flushAll}
           onClose={() => {
             setShowExportModal(false);
-            setActiveExportJob(null);
           }}
           onSaveSettings={(nextSettings) => handleUpdateVideoSettings(nextSettings)}
           onExportFinished={handleExportFinished}
