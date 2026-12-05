@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="380" viewBox="0 0 1400 380" role="img" aria-labelledby="title desc">
+  <title id="title">Slide to Video AI</title><desc id="desc">PowerPoint, PDF, narration and video on an editing timeline.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#10152a"/><stop offset="1" stop-color="#231c3c"/></linearGradient>
+    <linearGradient id="accent"><stop stop-color="#76f4e6"/><stop offset="1" stop-color="#a98af9"/></linearGradient>
+    <linearGradient id="icon-base" x2="1" y2="1"><stop stop-color="#29204F"/><stop offset="1" stop-color="#101A34"/></linearGradient>
+    <linearGradient id="icon-front" x2="1" y2="1"><stop stop-color="#B9FFF1"/><stop offset="1" stop-color="#4EE3DD"/></linearGradient>
+  </defs>
+  <rect width="1400" height="380" rx="22" fill="url(#bg)"/>
+  <path d="M0 300H1400M860 0V380" stroke="#263244" stroke-width="1" opacity=".5"/>
+  <g transform="translate(61,59) scale(.25)">
+    <rect x="8" y="8" width="240" height="240" rx="55" fill="url(#icon-base)"/>
+    <rect x="10" y="10" width="236" height="236" rx="53" fill="none" stroke="#8B79C9" stroke-opacity=".38" stroke-width="4"/>
+    <path d="M48 89a17 17 0 0 1 13-20l85-20a17 17 0 0 1 20 13l19 80a17 17 0 0 1-13 20l-85 20a17 17 0 0 1-20-13Z" fill="#9E86EF"/>
+    <path d="M61 86a9 9 0 0 1 7-11l78-18" fill="none" stroke="#D9CBFF" stroke-width="5" stroke-linecap="round"/>
+    <rect x="72" y="84" width="140" height="117" rx="21" fill="#0A1026" opacity=".32"/>
+    <rect x="72" y="78" width="140" height="117" rx="21" fill="url(#icon-front)"/>
+    <path d="M126 108a6 6 0 0 1 9-5l37 22a6 6 0 0 1 0 10l-37 22a6 6 0 0 1-9-5Z" fill="#24234E"/>
+    <path d="M89 177h34m11 0h9" stroke="#218A99" stroke-width="6" stroke-linecap="round"/>
+  </g>
+  <text x="62" y="189" fill="#f1f5f9" font-family="Segoe UI,Arial,sans-serif" font-size="62" font-weight="700">Slide to Video <tspan fill="#26d2dc">AI</tspan></text>
+  <text x="66" y="241" fill="#c7c8de" font-family="Segoe UI,Arial,sans-serif" font-size="26">PowerPoint · PDF · AI narration</text>
+  <g transform="translate(920,58)"><rect width="394" height="254" rx="14" fill="#10151d" stroke="#39465a"/>
+    <circle cx="20" cy="20" r="4" fill="#536275"/><circle cx="36" cy="20" r="4" fill="#536275"/><circle cx="52" cy="20" r="4" fill="#08c7d3"/>
+    <rect x="22" y="47" width="350" height="103" rx="7" fill="#30294e"/>
+    <rect x="40" y="67" width="90" height="8" rx="4" fill="url(#accent)"/><rect x="40" y="86" width="172" height="5" rx="2" fill="#60748d"/><rect x="40" y="101" width="140" height="5" rx="2" fill="#465a73"/>
+    <circle cx="309" cy="98" r="28" fill="#8df1e5"/><path d="M302 85L321 98L302 111Z" fill="#24234e"/>
+    <rect x="22" y="174" width="141" height="22" rx="4" fill="#27518d"/><rect x="169" y="174" width="100" height="22" rx="4" fill="#7055b0"/><rect x="275" y="174" width="97" height="22" rx="4" fill="#27518d"/>
+    <rect x="22" y="205" width="210" height="19" rx="4" fill="#18694e"/><rect x="238" y="205" width="134" height="19" rx="4" fill="#18694e"/>
+    <path d="M145 164V235" stroke="#26d2dc" stroke-width="2"/><rect x="140" y="159" width="10" height="8" rx="2" fill="#26d2dc"/>
+  </g>
+</svg>

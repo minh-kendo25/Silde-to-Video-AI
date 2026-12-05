@@ -1,6 +1,6 @@
 <div align="center">
 
-![Slide to Video AI — PowerPoint, giọng đọc và video demo trên cùng timeline](docs/images/cover.svg)
+![Slide to Video AI — PowerPoint, giọng đọc và video demo trên cùng timeline](docs/images/cover-1.3.svg)
 
 # Từ PowerPoint đến video thuyết trình có giọng đọc AI
 
@@ -13,9 +13,9 @@ Windows 10/11 x64 · Có bộ cài, không cần Node.js · Dự án lưu trên 
 
 </div>
 
-![Giao diện thực tế: nhập PowerPoint, sửa lời đọc từng slide và căn audio trên timeline](docs/images/editor.png)
+![Giao diện Slide to Video AI 1.3.0 với bốn bước nhập tài liệu, lời đọc, xem thử và xuất MP4](docs/images/editor-1.3-overview.jpg)
 
-*Ảnh editor với bài thuyết trình FAMS: slide ở giữa, lời đọc bên phải, timeline ở phía dưới.*
+*Chế độ cơ bản của bản 1.3.0 với một dự án mẫu.*
 
 ## Bạn có slide. Giờ biến nó thành một video.
 
@@ -51,6 +51,8 @@ Chọn **Xem thử** để kiểm tra hình và tiếng, rồi chọn **Xuất M
 Trong **Chỉnh sửa nâng cao**, kéo vạch xanh đến chỗ cần cắt. Nhấp phải vào clip lời đọc (xanh lá) hoặc video (tím), rồi chọn **Tách tại vạch thời gian**. Bạn cũng có thể chọn clip và bấm **Tách clip** trên thanh timeline.
 
 Để bỏ một đoạn giữa, tách tại hai đầu của đoạn rồi nhấp phải vào đoạn đó và chọn **Xóa đoạn này**. Menu cũng có tùy chọn cắt phần trước hoặc sau vạch. Với slide, menu chuột phải cho phép rút ngắn hoặc xóa slide cùng lời đọc. [Xem hướng dẫn timeline](docs/guide-vi.md#bước-5--căn-timeline).
+
+![Menu chuột phải trên clip lời đọc với các lệnh tách, cắt và xóa đoạn trong bản 1.3.0](docs/images/editor-1.3-timeline.jpg)
 
 ## Những công cụ có sẵn
 

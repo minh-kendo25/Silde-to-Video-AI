@@ -8,7 +8,7 @@ Combine slides, AI narration and demo clips in one editor, then export an MP4 fo
 
 Windows 10/11 x64. The installer includes the runtime and FFmpeg; Node.js is not required.
 
-![Editor with slides, Speaker Notes and independent timeline tracks](images/editor.png)
+![Slide to Video AI 1.3.0 showing the four steps from importing a file to exporting an MP4](images/editor-1.3-overview.jpg)
 
 ## Make your first video
 
@@ -21,6 +21,8 @@ AI narration needs an internet connection and your own Gemini API key. Model acc
 ## Cut clips on the timeline
 
 Open **Advanced editing**, drag the blue playhead to the cut point, right-click a narration or video clip and choose **Split at playhead**. You can also select a clip and use **Split clip** on the timeline toolbar. Right-click a clip to trim either side of the playhead, delete a section or restore the source clip. Right-click a slide to shorten or delete it.
+
+![The narration clip context menu on the timeline in version 1.3.0](images/editor-1.3-timeline.jpg)
 
 ## What you can do
 
