@@ -13,9 +13,9 @@ Windows 10/11 x64 · Có bộ cài, không cần Node.js · Dự án lưu trên 
 
 </div>
 
-![Giao diện Slide to Video AI 1.3.0 với bốn bước nhập tài liệu, lời đọc, xem thử và xuất MP4](docs/images/editor-1.3-overview.jpg)
+![Hướng dẫn nhập Speaker Notes khi mở Slide to Video AI 1.4.0 lần đầu](docs/images/guide-1.4-vi.png)
 
-*Chế độ cơ bản của bản 1.3.0 với một dự án mẫu.*
+**Mới trong bản 1.4.0** · Hướng dẫn 8 bước có hoạt ảnh và con trỏ minh họa. Bấm **Hướng dẫn** để xem lại hoặc chuyển thẳng đến bước 4 và 5 để lấy, lưu và kiểm tra Gemini API key.
 
 ## Bạn có slide. Giờ biến nó thành một video.
 
@@ -38,7 +38,7 @@ Lần đầu, nên thử một bài ngắn 2–3 slide. Nếu chưa viết Speak
 
 ### 2. Thêm lời đọc và nghe thử
 
-Mở **API key** để thêm Gemini API key của bạn ([hướng dẫn lấy key](docs/guide-vi.md#kết-nối-gemini-api-key)). Chọn **Lời đọc**, kiểm tra nội dung thuyết minh và bấm **Tạo giọng cho slide này**.
+Chọn **Lời đọc** để kiểm tra Speaker Notes hoặc nhập nội dung thuyết minh cho từng slide. Bấm **Kết nối Gemini** để thêm key, sau đó bấm **Tạo giọng cho slide này**. [Hướng dẫn lấy key](docs/guide-vi.md#kết-nối-gemini-api-key)
 
 ### 3. Căn nội dung và xuất MP4
 
@@ -61,7 +61,7 @@ Trong **Chỉnh sửa nâng cao**, kéo vạch xanh đến chỗ cần cắt. Nh
 - **Chỉnh chữ và hình:** sửa ô chữ đã tách từ PPTX, gồm font, cỡ, màu và vị trí. Mỗi trang PDF nhập trực tiếp thành một slide ảnh.
 - **Xuất theo nhu cầu:** MP4 ở 720p, 1080p hoặc 4K; xuất cả bài hoặc riêng một slide.
 - **Lưu dự án trên máy:** mở lại để làm tiếp. Khi tạo giọng AI, nội dung lời đọc được gửi tới Gemini để xử lý.
-- **Phiên bản và cập nhật:** bấm số phiên bản dưới tên ứng dụng, rồi chọn **Kiểm tra cập nhật** để tìm bộ cài Windows mới.
+- **Cập nhật Windows** từ bản 1.4.0 bằng cách bấm số phiên bản dưới tên ứng dụng rồi chọn **Kiểm tra cập nhật → Tải bản cập nhật**. Sau khi ứng dụng xác minh tệp, bấm **Đóng và cài cập nhật**.
 
 Tool có các preset chuyển động riêng. Font, bố cục và animation PowerPoint có thể khác bản gốc; hãy phát thử trước khi xuất toàn bài. [Cách xử lý lỗi thường gặp](docs/guide-vi.md#xử-lý-lỗi-thường-gặp).
 

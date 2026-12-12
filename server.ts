@@ -56,6 +56,7 @@ import { attachSlideVideo, updateSlideVideo } from './server/slideVideoService.t
 import { getLiveTextEditor, saveLiveText } from './server/liveTextService.ts';
 import {
   getExportJob,
+  hasActiveVideoExport,
   startFullVideoExport,
   startSingleSlideExport,
   subscribeExportJob,
@@ -100,6 +101,18 @@ const importJobs = new Map<string, ImportJobState>();
 
 async function startServer() {
   const app = express();
+  let activeWrites = 0;
+  app.use('/api', (req, res, next) => {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      activeWrites++;
+      res.once('close', () => { activeWrites--; });
+    }
+    next();
+  });
+  app.get('/api/update-readiness', (_req, res) => {
+    const importing = Array.from(importJobs.values()).some(job => job.status === 'running');
+    res.set('Cache-Control', 'no-store').json({ ready: !activeWrites && !importing && !hasActiveVideoExport() });
+  });
   app.use(express.json({ limit: '24mb' }));
   registerAiSettingsRoutes(app);
 

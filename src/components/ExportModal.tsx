@@ -34,6 +34,45 @@ interface ExportModalProps {
   onExportFinished: () => void;
 }
 
+export function ResolutionPicker({ resolution, advanced, isExporting, onChange }: {
+  resolution: VideoResolution;
+  advanced: boolean;
+  isExporting: boolean;
+  onChange: (value: VideoResolution) => void;
+}) {
+  const t = useTranslation();
+  return <div className="sm:col-span-2 space-y-1.5">
+    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">{t("Chất lượng hình ảnh")}</label>
+    <div className="grid grid-cols-3 gap-2">
+      {(
+        [
+          { id: '720p', title: '720p HD', sub: '1280 × 720' },
+          { id: '1080p', title: '1080p Full HD', sub: '1920 × 1080' },
+          { id: '4k', title: '4K Ultra HD', sub: '3840 × 2160' },
+        ] as { id: VideoResolution; title: string; sub: string }[]
+      ).map((res) => (
+        <button
+          key={res.id}
+          type="button"
+          disabled={isExporting}
+          aria-pressed={resolution === res.id}
+          onClick={() => onChange(res.id)}
+          className={`p-2.5 rounded-lg border text-left transition-colors ${
+            resolution === res.id
+              ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+              : 'border-slate-200 dark:border-[#2B384F] bg-slate-50 dark:bg-[#0B0F17] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-[#3A4D6D]'
+          }`}
+        >
+          <div className="text-xs font-semibold">{res.title}</div>
+          <div className="font-mono-tabular text-[11px] opacity-75 mt-0.5">
+            {advanced ? res.sub : res.id === '1080p' ? t("Khuyên dùng") : res.id === '720p' ? t("File nhỏ hơn") : t("Hình nét hơn")}
+          </div>
+        </button>
+      ))}
+    </div>
+  </div>;
+}
+
 export function ExportModal({
   onBeforeExport,
   project,
@@ -128,36 +167,7 @@ export function ExportModal({
           {/* Export Settings Form */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Resolution */}
-            <div className="sm:col-span-2 space-y-1.5">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">{t("Chất lượng hình ảnh")}</label>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    { id: '720p', title: '720p HD', sub: '1280 × 720' },
-                    { id: '1080p', title: '1080p Full HD', sub: '1920 × 1080' },
-                    { id: '4k', title: '4K Ultra HD', sub: '3840 × 2160' },
-                  ] as { id: VideoResolution; title: string; sub: string }[]
-                ).map((res) => (
-                  <button
-                    key={res.id}
-                    type="button"
-                    disabled={isExporting}
-                    aria-pressed={settings.resolution === res.id}
-                    onClick={() => updateField('resolution', res.id)}
-                    className={`p-2.5 rounded-lg border text-left transition-colors ${
-                      settings.resolution === res.id
-                        ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                        : 'border-slate-200 dark:border-[#2B384F] bg-slate-50 dark:bg-[#0B0F17] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-[#3A4D6D]'
-                    }`}
-                  >
-                    <div className="text-xs font-semibold">{res.title}</div>
-                    <div className="font-mono-tabular text-[11px] opacity-75 mt-0.5">
-                      {advanced ? res.sub : res.id === '1080p' ? t("Khuyên dùng") : res.id === '720p' ? t("File nhỏ hơn") : t("Hình nét hơn")}
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
+            <ResolutionPicker resolution={settings.resolution} advanced={advanced} isExporting={isExporting} onChange={value => updateField('resolution', value)} />
 
             {/* Read-only summary of current studio motion/transition settings */}
             {advanced && <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-[#243044] bg-slate-50/70 dark:bg-[#0B0F17] text-[11px] text-slate-500 dark:text-slate-400">

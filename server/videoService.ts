@@ -49,6 +49,10 @@ const XFADE_MAP: Record<Exclude<TransitionType, 'none'>, string> = {
 };
 
 const jobs = new Map<string, ExportJobStatus>();
+
+export function hasActiveVideoExport() {
+  return Array.from(jobs.values()).some(job => job.status === 'running' || job.status === 'queued');
+}
 const jobListeners = new Map<string, Set<(job: ExportJobStatus) => void>>();
 
 export function getExportJob(jobId: string): ExportJobStatus | undefined {

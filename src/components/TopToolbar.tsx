@@ -1,5 +1,5 @@
 import { useLanguage, useTranslation, type InterfaceLanguage } from '../i18n';
-import { Film, FolderOpen, Globe2, KeyRound, Moon, SlidersHorizontal, Sun, Upload } from 'lucide-react';
+import { CircleHelp, Film, FolderOpen, Globe2, KeyRound, Moon, SlidersHorizontal, Sun, Upload } from 'lucide-react';
 import type { ProjectData, ProjectSummary } from '../types/project';
 import { AppVersion } from './AppVersion';
 import appIcon from '../../desktop/assets/icon.svg';
@@ -15,9 +15,11 @@ interface Props {
   onSelectProject: (id: string) => void;
   onOpenExport: () => void;
   onOpenAiSettings: () => void;
+  onGuide: () => void;
+  beforeInstall: () => Promise<void>;
 }
 
-export function TopToolbar({ project, projects, isDark, advanced, onToggleWorkspace, onToggleTheme, onOpenImport, onSelectProject, onOpenExport, onOpenAiSettings }: Props) {
+export function TopToolbar({ project, projects, isDark, advanced, onToggleWorkspace, onToggleTheme, onOpenImport, onSelectProject, onOpenExport, onOpenAiSettings, onGuide, beforeInstall }: Props) {
   const t = useTranslation();
   const { language, setLanguage } = useLanguage();
   return <header className="studio-header flex h-[62px] shrink-0 items-center gap-4 border-b border-slate-200 bg-white px-5 dark:border-white/10 dark:bg-[#17191d]">
@@ -25,7 +27,7 @@ export function TopToolbar({ project, projects, isDark, advanced, onToggleWorksp
       <img className="size-10 shrink-0" src={appIcon} alt="" />
       <div className="leading-tight">
         <h1 className="text-sm font-bold tracking-tight">Slide to Video <span className="text-cyan-700 dark:text-cyan-300">AI</span></h1>
-        <AppVersion />
+        <AppVersion beforeInstall={beforeInstall} />
       </div>
     </div>
 
@@ -49,6 +51,9 @@ export function TopToolbar({ project, projects, isDark, advanced, onToggleWorksp
           <button type="button" className="studio-primary" onClick={onOpenExport}><Film size={16} />{" " + t("Xuất MP4")}</button>
         </>}
       </>}
+      <button type="button" className="studio-secondary" onClick={onGuide} title={t("Hướng dẫn")} aria-label={t("Hướng dẫn")}>
+        <CircleHelp size={16} /><span className={advanced && project ? 'max-[1180px]:hidden' : ''}>{t("Hướng dẫn")}</span>
+      </button>
       <div className="flex items-center gap-1 rounded-lg border border-slate-200 px-2 text-slate-600 dark:border-white/15 dark:text-slate-300" title={t('Ngôn ngữ · Language')}>
         <Globe2 size={15} aria-hidden="true" />
         <select aria-label={t('Ngôn ngữ giao diện')} value={language} onChange={event => setLanguage(event.currentTarget.value as InterfaceLanguage)} className="bg-transparent py-2 pr-1 text-xs font-semibold">

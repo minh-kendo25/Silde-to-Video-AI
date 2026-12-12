@@ -8,12 +8,14 @@ Combine slides, AI narration and demo clips in one editor, then export an MP4 fo
 
 Windows 10/11 x64. The installer includes the runtime and FFmpeg; Node.js is not required.
 
-![Slide to Video AI 1.3.0 showing the four steps from importing a file to exporting an MP4](images/editor-1.3-overview.jpg)
+![Slide to Video AI 1.4.0 demonstrating how to get a Gemini API key](images/guide-1.4-en.png)
+
+Version 1.4.0 opens with an eight-step animated walkthrough. Select **Guide** to replay any step. Steps 4 and 5 show how to get, save and test a Gemini API key.
 
 ## Make your first video
 
 1. **Import a PowerPoint or PDF.** Download the Windows `.exe` from the latest release's **Assets**, install it and open the app. Choose **English** at the top, then select **Import**. PowerPoint Speaker Notes become the narration script.
-2. **Generate narration.** Open **API key** and add your own [Gemini API key](https://aistudio.google.com/apikey). Under **Narration**, review the script and select **Generate narration for this slide**.
+2. **Generate narration.** Under **Narration**, review the imported Speaker Notes or type a script for each slide. Select **Connect Gemini** to add your own key, then **Generate narration for this slide**. [Get a Gemini API key](https://aistudio.google.com/apikey)
 3. **Preview and export.** Choose **Preview** to check the video, then **Export MP4**. To add a demo clip, open **Advanced editing → Media → Add video**.
 
 AI narration needs an internet connection and your own Gemini API key. Model access, quotas and any charges depend on your Google account and project. Without a key, you can still edit slides and export video using existing audio.
@@ -33,7 +35,7 @@ Open **Advanced editing**, drag the blue playhead to the cut point, right-click 
 - Use **Media → Use PowerPoint animation** to render the original slide's animations as a clip on Windows with PowerPoint installed.
 - Export a full presentation or a single slide as MP4 at 720p, 1080p or 4K; download narration as WAV or a ZIP of audio files.
 - Save projects locally and reopen them later.
-- Select the version number below the app name, then choose **Check for updates** to look for a newer Windows installer.
+- From Windows version 1.4.0, select the version number below the app name, then **Check for updates → Download update**. After the installer is verified, choose **Close and install update**.
 
 Microsoft PowerPoint and the presentation's fonts are recommended for faithful rendering on Windows. Other platforms use fallback renderers. Layout, fonts and original PowerPoint animations may differ; preview before exporting the full presentation. The editor provides its own motion presets.
 

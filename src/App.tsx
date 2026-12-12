@@ -48,6 +48,7 @@ import {
 import { freezeAudioPlacements } from './types/project';
 import { TopToolbar } from './components/TopToolbar';
 import { ProjectGuide } from './components/ProjectGuide';
+import { GettingStarted, type GuideTopic } from './components/GettingStarted';
 import { QuickNarration } from './components/QuickNarration';
 import { ImportDropzone } from './components/ImportDropzone';
 import { SlideListPanel } from './components/SlideListPanel';
@@ -60,6 +61,7 @@ import { useLiveTextEditor } from './hooks/useLiveTextEditor';
 const LAST_PROJECT_KEY = 's2v-last-project-id';
 const THEME_KEY = 's2v-theme';
 const WORKSPACE_MODE_KEY = 's2v-workspace-mode';
+const GUIDE_SEEN_KEY = 's2v-guide-seen';
 
 interface BatchAudioProgress {
   active: boolean;
@@ -85,6 +87,11 @@ export default function App() {
   });
   const [previewedProjectId, setPreviewedProjectId] = useState<string | null>(null);
   const [showAiSettings, setShowAiSettings] = useState(false);
+  const [guide, setGuide] = useState<GuideTopic | null>(() => {
+    try { return localStorage.getItem(GUIDE_SEEN_KEY) ? null : 'notes'; }
+    catch { return 'notes'; }
+  });
+  const [resumeGuide, setResumeGuide] = useState(false);
   const [aiSettings, setAiSettings] = useState<AiKeySettings | null>(null);
   useEffect(() => { void fetchAiSettings().then(setAiSettings).catch(() => {}); }, []);
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -123,8 +130,28 @@ export default function App() {
   const batchCancelRef = useRef(false);
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
-  const notesTimerRef = useRef<Map<number, number>>(new Map());
-  const projectPatchTimerRef = useRef<number | null>(null);
+  const pendingSaves = useRef(new Map<string, { timer: number; flush: () => Promise<void> }>());
+
+  const scheduleSave = useCallback((key: string, delay: number, write: () => Promise<unknown>) => {
+    const saves = pendingSaves.current;
+    const previous = saves.get(key);
+    if (previous) window.clearTimeout(previous.timer);
+    let inFlight: Promise<void> | undefined;
+    const flush = () => {
+      window.clearTimeout(timer);
+      inFlight ??= write().then(() => {
+        if (saves.get(key)?.flush === flush) saves.delete(key);
+      }).catch(error => {
+        inFlight = undefined;
+        throw error;
+      });
+      return inFlight;
+    };
+    const timer = window.setTimeout(() => {
+      void flush().catch(error => console.error('Failed to save changes:', error));
+    }, delay);
+    saves.set(key, { timer, flush });
+  }, []);
 
   const showToast = useCallback((type: ToastMessage['type'], text: string) => {
     const id = Date.now();
@@ -306,9 +333,9 @@ export default function App() {
       await textEditor.flushAll(deletedTextKey);
       const { project: updated } = await deleteSlideApi(project.id, index);
       textEditor.discard(deletedTextKey);
-      const timer = notesTimerRef.current.get(index);
-      if (timer) window.clearTimeout(timer);
-      notesTimerRef.current.delete(index);
+      const pending = pendingSaves.current.get(deletedTextKey);
+      if (pending) window.clearTimeout(pending.timer);
+      pendingSaves.current.delete(deletedTextKey);
       const nextSlide = updated.slides.find(slide => slide.index === selectedIndex)
         ?? updated.slides[Math.min(position, updated.slides.length - 1)];
       const target = buildTimelineSegments(updated).segments.find(segment => segment.slide.index === nextSlide.index);
@@ -354,32 +381,17 @@ export default function App() {
         };
       });
 
-      const prevTimer = notesTimerRef.current.get(slideIndex);
-      if (prevTimer) window.clearTimeout(prevTimer);
-
-      const timer = window.setTimeout(() => {
-        notesTimerRef.current.delete(slideIndex);
-        void updateSlideApi(projectId, slideIndex, { notes }).catch((err) => {
-          console.error('Failed to auto-save slide notes:', err);
-        });
-      }, 450);
-      notesTimerRef.current.set(slideIndex, timer);
+      scheduleSave(`${projectId}:${slideIndex}`, 450, () => updateSlideApi(projectId, slideIndex, { notes }));
     },
-    [project]
+    [project, scheduleSave]
   );
 
   const scheduleProjectPatch = useCallback(
     (projectId: string, patch: { globalVoice?: VoiceConfig; videoSettings?: VideoSettings }) => {
-      if (projectPatchTimerRef.current) {
-        window.clearTimeout(projectPatchTimerRef.current);
-      }
-      projectPatchTimerRef.current = window.setTimeout(() => {
-        void updateProjectApi(projectId, patch).catch((err) => {
-          console.error('Failed to auto-save project settings:', err);
-        });
-      }, 300);
+      const field = patch.globalVoice ? 'voice' : 'video';
+      scheduleSave(`${projectId}:${field}`, 300, () => updateProjectApi(projectId, patch));
     },
-    []
+    [scheduleSave]
   );
 
   const handleUpdateGlobalVoice = useCallback(
@@ -741,10 +753,31 @@ export default function App() {
     setShowExportModal(true);
   };
 
+  function closeGuide() {
+    try { localStorage.setItem(GUIDE_SEEN_KEY, '1'); } catch { /* Session only. */ }
+    setGuide(null);
+  }
+
+  async function beforeInstall() {
+    if (batchProgress.active || generatingIndices.size || isChoreographing || isExportingSlide ||
+        removingSlide || showImportModal || showExportModal || showAiSettings || guide) {
+      throw new Error(t("Hoàn tất công việc và đóng các cửa sổ đang mở trước khi cài."));
+    }
+    setIsPlaying(false);
+    await textEditor.flushAll();
+    try {
+      await Promise.all(Array.from(pendingSaves.current.values(), save => save.flush()));
+    } catch {
+      throw new Error(t("Chưa lưu được thay đổi. Kiểm tra lại dự án trước khi cập nhật."));
+    }
+  }
+
   return (
     <div className="studio h-screen w-screen overflow-hidden flex flex-col bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100">
       {/* Top Studio Toolbar */}
       <TopToolbar
+        beforeInstall={beforeInstall}
+        onGuide={() => { setIsPlaying(false); setGuide('notes'); }}
         onOpenAiSettings={() => setShowAiSettings(true)}
         project={project}
         projects={projects}
@@ -948,7 +981,20 @@ export default function App() {
         </div>
       )}
 
-      {showAiSettings && <AiSettingsModal onClose={() => setShowAiSettings(false)} onChanged={setAiSettings} />}
+      {showAiSettings && <AiSettingsModal onClose={() => {
+        setShowAiSettings(false);
+        if (resumeGuide) setGuide(aiSettings?.count ? 'generate' : 'connect');
+        setResumeGuide(false);
+      }} onChanged={setAiSettings} onGuide={() => setGuide('key')} />}
+
+      {guide && !isBooting && <GettingStarted initialTopic={guide} onClose={closeGuide}
+        onConnect={() => {
+          closeGuide();
+          if (!showAiSettings) {
+            setResumeGuide(true);
+            setShowAiSettings(true);
+          }
+        }} />}
 
       {/* Import PPTX Modal */}
       {showImportModal && (

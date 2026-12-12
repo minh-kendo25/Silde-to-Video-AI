@@ -3,7 +3,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
-const { checkLatestWindowsUpdate } = require('./update-check.cjs');
+const { WindowsUpdater } = require('./windows-updater.cjs');
 
 // An explicit directory is useful for isolated desktop smoke tests.
 app.setPath('userData', process.env.S2V_DESKTOP_USER_DATA
@@ -13,44 +13,23 @@ let window;
 let server;
 let closing = false;
 let log;
-let checkingForUpdate = false;
-let updateRequest;
+let updater;
 let interfaceLanguage = 'vi';
 let updateMenuItem;
 const words = (vietnamese, english) => interfaceLanguage === 'en' ? english : vietnamese;
 
-function checkDesktopUpdate() {
-  updateRequest ??= checkLatestWindowsUpdate(app.getVersion()).finally(() => { updateRequest = undefined; });
-  return updateRequest;
-}
-
-async function showWindowsUpdate(manual = false) {
-  if (checkingForUpdate || !window || window.isDestroyed()) return;
-  checkingForUpdate = true;
-  try {
-    const update = await checkDesktopUpdate();
-    if (window.isDestroyed()) return;
-    if (update) {
-      const { response } = await dialog.showMessageBox(window, {
-        type: 'info',
-        message: words(`Slide to Video AI ${update.version} đã có sẵn`, `Slide to Video AI ${update.version} is available`),
-        detail: words(`Phiên bản đang dùng: ${app.getVersion()}`, `Current version: ${app.getVersion()}`),
-        buttons: [words('Tải bộ cài', 'Download installer'), words('Để sau', 'Later')],
-        defaultId: 0,
-        cancelId: 1,
-      });
-      if (response === 0) await shell.openExternal(update.url);
-    } else if (manual) {
-      await dialog.showMessageBox(window, { type: 'info', message: words(`Chưa có bộ cài mới hơn phiên bản ${app.getVersion()}.`, `No installer newer than ${app.getVersion()} is available.`) });
-    }
-  } catch (error) {
-    if (manual && !window.isDestroyed()) {
-      await dialog.showMessageBox(window, { type: 'warning', message: words('Chưa kiểm tra được bản cập nhật. Hãy thử lại khi có kết nối mạng.', 'Could not check for updates. Try again when connected.') });
-    }
-    if (!closing) log?.write(`Update check failed: ${error.message}\n`);
-  } finally {
-    checkingForUpdate = false;
-  }
+function launchInstaller(file) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(file, ['--updated', '--force-run'], {
+      detached: true, stdio: 'ignore', cwd: path.dirname(file),
+    });
+    child.once('error', reject);
+    child.once('spawn', () => {
+      child.unref();
+      resolve();
+      app.quit();
+    });
+  });
 }
 
 function stopServer() {
@@ -130,12 +109,33 @@ async function start() {
     const frame = event.senderFrame;
     return event.sender === window.webContents && frame && !frame.parent && new URL(frame.url).origin === origin;
   }
-  ipcMain.handle('s2v:check-for-updates', event => {
-    if (!isMainRenderer(event)) {
-      throw new Error('Update check is only available from the app window.');
-    }
-    return checkDesktopUpdate();
-  });
+  if (process.platform === 'win32') {
+    updater = new WindowsUpdater({
+      version: app.getVersion(),
+      directory: path.join(app.getPath('userData'), 'updates'),
+      onChange: status => {
+        if (!closing && !window.isDestroyed()) window.webContents.send('s2v:update-status', status);
+      },
+      canRestart: async () => {
+        const response = await fetch(origin + '/api/update-readiness', { signal: AbortSignal.timeout(4000) });
+        return response.ok && (await response.json()).ready === true;
+      },
+      launch: launchInstaller,
+    });
+    ipcMain.handle('s2v:update', (event, action) => {
+      if (!isMainRenderer(event)) throw new Error('Only the app window may request updates.');
+      switch (action) {
+        case 'status': return updater.status;
+        case 'check': return updater.check();
+        case 'download': return updater.download();
+        case 'cancel': return updater.cancel();
+        case 'install':
+          if (!app.isPackaged) throw new Error('Installation requires the Windows app.');
+          return updater.install();
+        default: throw new Error('Unknown update action.');
+      }
+    });
+  }
   ipcMain.on('s2v:language', (event, language) => {
     if (!isMainRenderer(event) || (language !== 'en' && language !== 'vi')) return;
     interfaceLanguage = language;
@@ -157,14 +157,14 @@ async function start() {
     const menu = Menu.getApplicationMenu() || new Menu();
     updateMenuItem = new MenuItem({
       label: 'Cập nhật',
-      submenu: [{ label: 'Kiểm tra bản cập nhật', click: () => void showWindowsUpdate(true) }],
+      submenu: [{ label: 'Kiểm tra bản cập nhật', click: () => window.webContents.send('s2v:open-updates') }],
     });
     menu.append(updateMenuItem);
     Menu.setApplicationMenu(menu);
   }
   window.once('ready-to-show', () => {
     window.show();
-    if (app.isPackaged && process.platform === 'win32') void showWindowsUpdate();
+    if (app.isPackaged) void updater?.check();
   });
   await window.loadURL(origin);
 }
@@ -172,7 +172,7 @@ async function start() {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (window) { if (window.isMinimized()) window.restore(); window.focus(); } });
-  app.on('before-quit', () => { closing = true; stopServer(); log?.end(); });
+  app.on('before-quit', () => { closing = true; updater?.cancel(); stopServer(); log?.end(); });
   app.on('window-all-closed', () => app.quit());
   app.whenReady().then(start).catch(error => {
     dialog.showErrorBox('Slide to Video AI — Startup error', `${error.message}\n\nDetails: ${path.join(app.getPath('userData'), 'desktop.log')}`);

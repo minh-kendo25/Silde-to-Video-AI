@@ -1,7 +1,7 @@
 {
   "name": "slide-to-video-ai",
   "private": true,
-  "version": "1.3.0",
+  "version": "1.4.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "clean": "node -e \"import('fs').then(fs=>{fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('server.js',{force:true});})\"",
     "lint": "tsc --noEmit",
-    "test": "node --import tsx --test --test-concurrency=1 tests/rendering.test.ts tests/pptxText.test.ts tests/slideVideo.test.ts tests/slideTiming.test.ts tests/audioTracks.test.ts tests/aiSettings.test.ts tests/timelinePointer.test.ts tests/storageRoot.test.ts",
+    "test": "node --import tsx --test --test-concurrency=1 tests/rendering.test.ts tests/pptxText.test.ts tests/slideVideo.test.ts tests/slideTiming.test.ts tests/audioTracks.test.ts tests/aiSettings.test.ts tests/timelinePointer.test.ts tests/storageRoot.test.ts tests/desktopUpdate.test.cjs",
     "test:native": "node --import tsx --test tests/nativeTextLayout.test.ts",
     "share": "node scripts/package-share.mjs",
     "desktop:prepare": "node node_modules/electron/install.js && npm run build && node scripts/build-desktop.mjs",

@@ -3,11 +3,38 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Check, Eye, EyeOff, KeyRound, Loader2, Plus, ShieldCheck, Trash2, X } from 'lucide-react';
 import { addPersonalApiKey, fetchAiSettings, removePersonalApiKey, testPersonalApiKey, type AiKeySettings } from '../services/api';
 
-export function AiSettingsModal({ onClose, onChanged }: { onClose: () => void; onChanged: (settings: AiKeySettings) => void }) {
+export function ApiKeyField({ draft, setDraft, busy, field, preview = false }: {
+  draft: string;
+  setDraft: (value: string) => void;
+  busy: boolean;
+  field?: React.Ref<HTMLInputElement>;
+  preview?: boolean;
+}) {
+  const t = useTranslation();
+  const [visible, setVisible] = useState(false);
+  const id = preview ? 'demo-api-key' : 'personal-api-key';
+  return <>
+    <label htmlFor={id} className="block text-xs font-medium">{t("Dán key từ Google AI Studio")}</label>
+    <div className="flex gap-2">
+      <div className="relative min-w-0 flex-1">
+        <input ref={field} id={id} type={visible || preview ? 'text' : 'password'} autoComplete="off" spellCheck={false}
+          value={draft} onChange={e => setDraft(e.target.value)} placeholder={t("Nhập API key của bạn")} className="studio-input pr-10" />
+        <button type="button" aria-label={visible ? t("Ẩn key đang nhập") : t("Hiện key đang nhập")}
+          className="absolute right-2 top-2 text-slate-500" onClick={() => setVisible(x => !x)}>
+          {visible ? <EyeOff size={17} /> : <Eye size={17} />}
+        </button>
+      </div>
+      <button type="submit" disabled={!draft.trim() || busy} className="studio-primary">
+        {busy ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}{t("Lưu key")}
+      </button>
+    </div>
+  </>;
+}
+
+export function AiSettingsModal({ onClose, onChanged, onGuide }: { onClose: () => void; onChanged: (settings: AiKeySettings) => void; onGuide: () => void }) {
   const t = useTranslation();
   const [settings, setSettings] = useState<AiKeySettings | null>(null);
   const [draft, setDraft] = useState('');
-  const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState('');
@@ -39,8 +66,7 @@ export function AiSettingsModal({ onClose, onChanged }: { onClose: () => void; o
         <section className="p-7 space-y-5">
           <div><h3 className="text-sm font-semibold">{t("API key cá nhân")}</h3><p className="text-xs text-slate-500 leading-relaxed mt-2">{t("Lưu trên máy đang chạy tool, tách khỏi slide và video. Key đã lưu chỉ hiển thị bốn ký tự cuối.")}</p></div>
           <form onSubmit={e => { e.preventDefault(); void run(async () => { update(await addPersonalApiKey(draft)); setDraft(''); setMessage(t("Đã lưu API key. Có thể tạo voice ngay.")); }); }} className="space-y-3">
-            <label htmlFor="personal-api-key" className="block text-xs font-medium">{t("Dán key từ Google AI Studio")}</label>
-            <div className="flex gap-2"><div className="relative flex-1"><input ref={field} id="personal-api-key" type={visible ? 'text' : 'password'} autoComplete="off" spellCheck={false} value={draft} onChange={e => setDraft(e.target.value)} placeholder={t("Nhập API key của bạn")} className="studio-input pr-10" /><button type="button" aria-label={visible ? t("Ẩn key đang nhập") : t("Hiện key đang nhập")} className="absolute right-2 top-2 text-slate-500" onClick={() => setVisible(x => !x)}>{visible ? <EyeOff size={17} /> : <Eye size={17} />}</button></div><button type="submit" disabled={!draft.trim() || busy} className="studio-primary">{busy ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}{t("Lưu key")}</button></div>
+            <ApiKeyField draft={draft} setDraft={setDraft} busy={busy} field={field} />
             {settings?.source === 'environment' && <p className="text-[11px] text-slate-500">{t("Lưu key cá nhân sẽ chuyển sang dùng key bạn nhập, thay cho cấu hình .env hiện tại.")}</p>}
           </form>
           {loading ? <p role="status" className="text-xs text-slate-500">{t("Đang đọc cấu hình…")}</p> : <div className="space-y-2">
@@ -53,7 +79,9 @@ export function AiSettingsModal({ onClose, onChanged }: { onClose: () => void; o
           <p className="text-[11px] text-slate-500 flex gap-2 leading-relaxed"><ShieldCheck size={15} className="shrink-0" />{t("Không đưa key lên Git hoặc gửi key cùng gói tool. Mỗi người tạo key trong tài khoản Google của mình.")}</p>
         </section>
         <aside className="p-7 bg-slate-50 dark:bg-black/15 border-t md:border-t-0 md:border-l border-slate-200 dark:border-white/10 space-y-5">
-          <div><p className="studio-eyebrow">{t("BẮT ĐẦU TRONG VÀI BƯỚC")}</p><h3 className="text-base font-semibold mt-2">{t("Lấy Gemini API key")}</h3></div>
+          <div><h3 className="text-base font-semibold">{t("Lấy Gemini API key")}</h3>
+            <button type="button" className="mt-2 text-sm font-semibold text-cyan-700 underline underline-offset-4 dark:text-cyan-300" onClick={onGuide}>{t("Xem hướng dẫn lấy key bằng hoạt ảnh")}</button>
+          </div>
           <ol className="space-y-4 text-xs leading-relaxed text-slate-600 dark:text-slate-300">{[t("Mở Google AI Studio và đăng nhập tài khoản Google của bạn."), t("Vào API Keys, chọn Create API key và chọn hoặc tạo dự án theo hướng dẫn của Google."), t("Sao chép key, dán vào ô bên trái rồi chọn Lưu key."), t("Nhấn Kiểm tra, sau đó quay lại mục Voice để tạo giọng đọc.")].map((t, i) => <li key={t} className="flex gap-3"><span className="w-6 h-6 rounded-full bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 grid place-items-center shrink-0 font-semibold">{i + 1}</span><span>{t}</span></li>)}</ol>
           <a className="studio-primary justify-center w-full" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">{t("Mở Google AI Studio")}<ArrowUpRight size={16} /></a>
           <p className="text-[11px] leading-relaxed text-slate-500">{t("Model TTS, khu vực, xác minh dự án và hạn mức phụ thuộc tài khoản Google. Một số trường hợp cần bật billing. Google có thể tính phí theo mức sử dụng.")}</p>
